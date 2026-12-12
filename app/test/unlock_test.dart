@@ -21,7 +21,7 @@ class _TestVault implements Vault {
   Future<void> saveAccount(FinanceAccount account, String? previous) async {}
 
   @override
-  Future<void> saveCenter(CostCenter center) async {}
+  Future<void> saveCenter(CostCenter center, String? previous) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

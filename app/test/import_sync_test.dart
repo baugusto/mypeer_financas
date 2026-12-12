@@ -16,8 +16,40 @@ void main() {
       final opened = await openRecord(await sealRecord(center, key), key);
       expect(opened.toMap(), center.toMap());
       expect(
-        Ledger([], customCenters: [opened as CostCenter]).centers[center.id],
+        CenterCatalog(legacy: [opened as CostCenter]).nameOf(center.id),
         center.name,
+      );
+    },
+  );
+
+  test(
+    'centro inicial removido mantém nome histórico após sincronização',
+    () async {
+      final key = parseRecoveryKey(generateRecoveryKey());
+      addTearDown(key.destroy);
+      final renamed = CenterCatalog().revise(
+        CostCenter(CostCenter.personal, 'Família'),
+        null,
+      );
+      final edited = CenterCatalog(changes: {CostCenter.personal: renamed});
+      final removed = edited.revise(
+        CostCenter(CostCenter.personal, 'Família', removed: true),
+        renamed.id,
+      );
+      final synced = await openRecord(
+        await sealRecord(removed, key),
+        key,
+      ) as CostCenterChange;
+      final catalog = CenterCatalog(changes: {CostCenter.personal: synced});
+      expect(synced.toMap(), removed.toMap());
+      expect(catalog.nameOf(CostCenter.personal), 'Família');
+      expect(catalog.select(CostCenter.personal), CostCenter.business);
+      expect(
+        () => catalog.revise(
+          CostCenter(CostCenter.business, 'Empresa', removed: true),
+          null,
+        ),
+        throwsFormatException,
       );
     },
   );

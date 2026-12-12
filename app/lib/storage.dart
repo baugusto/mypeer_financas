@@ -56,7 +56,7 @@ class Vault {
       path,
       password: password,
       singleInstance: false,
-      version: 4,
+      version: 5,
       onConfigure: (db) async {
         final cipher = await db.rawQuery('PRAGMA cipher_version');
         if (cipher.isEmpty ||
@@ -89,11 +89,13 @@ class Vault {
         await _createSyncTables(db);
         await _createAccountTables(db);
         await _createCenterTables(db);
+        await _createCenterChanges(db);
       },
       onUpgrade: (db, old, _) async {
         if (old < 2) await _createSyncTables(db);
         if (old < 3) await _createAccountTables(db);
         if (old < 4) await _createCenterTables(db);
+        if (old < 5) await _createCenterChanges(db);
       },
     );
     return Vault._(database);
@@ -113,32 +115,47 @@ class Vault {
       )
     ''');
     final accounts = changes.map(_decodeAccountChange);
-    final centers = await tx.query(
-      'cost_centers',
-      orderBy: 'name COLLATE NOCASE, id',
-    );
     return Ledger(
       entries,
-      customCenters: centers.map(CostCenter.fromMap).toList(),
+      costCenters: await _readCenters(tx),
       accountChanges: {
         for (final change in accounts) change.account.id: change,
       },
     );
   });
 
-  Future<void> saveCenter(CostCenter center) => _db.transaction((tx) async {
-    final names = await tx.query('cost_centers', columns: ['name']);
-    if ([
-      ...CostCenter.defaults.values,
-      ...names.map((row) => row['name'] as String),
-    ].any((name) => name.toLowerCase() == center.name.toLowerCase())) {
-      throw const FormatException(
-        'Já existe um centro de custo com esse nome.',
-      );
-    }
-    await tx.insert('cost_centers', {'id': center.id, 'name': center.name});
-    await tx.insert('center_outbox', {'id': center.id});
-  });
+  Future<void> saveCenter(CostCenter center, String? previous) =>
+      _db.transaction((tx) async {
+        final catalog = await _readCenters(tx);
+        await _insertCenterChange(
+          tx,
+          catalog.revise(center, previous),
+          pending: true,
+        );
+      });
+
+  static Future<CenterCatalog> _readCenters(DatabaseExecutor tx) async {
+    final legacy = await tx.query(
+      'cost_centers',
+      orderBy: 'name COLLATE NOCASE, id',
+    );
+    final revisions = await tx.rawQuery('''
+      SELECT current.data FROM center_changes AS current
+      WHERE NOT EXISTS (
+        SELECT 1 FROM center_changes AS newer
+        WHERE newer.center_id = current.center_id
+          AND (newer.revision, newer.id) > (current.revision, current.id)
+      )
+      ORDER BY current.center_id
+    ''');
+    return CenterCatalog(
+      legacy: legacy.map(CostCenter.fromMap),
+      changes: {
+        for (final change in revisions.map(_decodeCenterChange))
+          change.center.id: change,
+      },
+    );
+  }
 
   Future<void> saveAccount(FinanceAccount account, String? previous) =>
       _db.transaction((tx) async {
@@ -192,7 +209,7 @@ class Vault {
   Future<int> pending() async =>
       Sqflite.firstIntValue(
         await _db.rawQuery(
-          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox) + (SELECT COUNT(*) FROM center_outbox)',
+          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox) + (SELECT COUNT(*) FROM center_outbox) + (SELECT COUNT(*) FROM center_changes WHERE pending=1)',
         ),
       ) ??
       0;
@@ -237,6 +254,40 @@ class Vault {
     );
   }
 
+  static Future<void> _createCenterChanges(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE center_changes (
+        id TEXT PRIMARY KEY NOT NULL,
+        center_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        data TEXT NOT NULL,
+        pending INTEGER NOT NULL CHECK (pending IN (0, 1))
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX center_revisions ON center_changes(center_id, revision, id)',
+    );
+  }
+
+  static CostCenterChange _decodeCenterChange(Map<String, Object?> row) =>
+      CostCenterChange.fromMap(
+        jsonDecode(row['data'] as String) as Map<String, Object?>,
+      );
+
+  static Future<void> _insertCenterChange(
+    DatabaseExecutor tx,
+    CostCenterChange change, {
+    required bool pending,
+  }) async {
+    await tx.insert('center_changes', {
+      'id': change.id,
+      'center_id': change.center.id,
+      'revision': change.revision,
+      'data': jsonEncode(change.toMap()),
+      'pending': pending ? 1 : 0,
+    });
+  }
+
   static AccountChange _decodeAccountChange(Map<String, Object?> row) =>
       AccountChange.fromMap(
         jsonDecode(row['data'] as String) as Map<String, Object?>,
@@ -278,13 +329,18 @@ class Vault {
       'SELECT id, name FROM cost_centers JOIN center_outbox USING(id) ORDER BY id LIMIT ?',
       [64 - changes.length],
     );
+    final revisions = await tx.rawQuery(
+      'SELECT data FROM center_changes WHERE pending=1 ORDER BY center_id, revision, id LIMIT ?',
+      [64 - changes.length - centers.length],
+    );
     final entries = await tx.rawQuery(
       'SELECT movements.* FROM movements JOIN outbox USING(id) ORDER BY created_at, movements.id LIMIT ?',
-      [64 - changes.length - centers.length],
+      [64 - changes.length - centers.length - revisions.length],
     );
     return [
       ...changes.map(_decodeAccountChange),
       ...centers.map(CostCenter.fromMap),
+      ...revisions.map(_decodeCenterChange),
       ...entries.map(Entry.fromMap),
     ];
   });
@@ -314,6 +370,12 @@ class Vault {
       await tx.delete('outbox', where: 'id=?', whereArgs: [id]);
       await tx.delete('account_outbox', where: 'id=?', whereArgs: [id]);
       await tx.delete('center_outbox', where: 'id=?', whereArgs: [id]);
+      await tx.update(
+        'center_changes',
+        {'pending': 0},
+        where: 'id=? AND pending=1',
+        whereArgs: [id],
+      );
     }
   });
 
@@ -321,6 +383,31 @@ class Vault {
     tx,
   ) async {
     for (final record in batch) {
+      if (record is CostCenterChange) {
+        final rows = await tx.query(
+          'center_changes',
+          columns: ['data'],
+          where: 'id=?',
+          whereArgs: [record.id],
+        );
+        if (rows.isEmpty) {
+          await _insertCenterChange(tx, record, pending: false);
+        } else {
+          if (jsonEncode(_decodeCenterChange(rows.single).toMap()) !=
+              jsonEncode(record.toMap())) {
+            throw const FormatException(
+              'Conflito entre revisões de centro de custo.',
+            );
+          }
+          await tx.update(
+            'center_changes',
+            {'pending': 0},
+            where: 'id=? AND pending=1',
+            whereArgs: [record.id],
+          );
+        }
+        continue;
+      }
       if (record is CostCenter) {
         final rows = await tx.query(
           'cost_centers',

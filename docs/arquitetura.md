@@ -9,6 +9,7 @@ O app Flutter roda em Android e iPhone. A conta de sincronização usa o RP ID `
 - Um lançamento e sua linha de fila são gravados na mesma transação. O app calcula saldo, fatura, gastos, parcelas e conversão localmente. Uma compra no cartão não baixa o caixa. O pagamento baixa o caixa sem repetir a despesa. Vouchers ficam no histórico.
 - Valores monetários são inteiros em centavos. O câmbio é fixado a seis casas e convertido com arredondamento em inteiros. O rateio de parcelas conserva o total.
 - Contas são identificadas por chaves estáveis. O nome exibido pode mudar sem alterar referências de lançamentos ou de deduplicação. Bancos usados pelo esquema anterior mantêm seus identificadores. A migração é aditiva e preserva a fila existente.
+- Centros de custo também têm identificadores estáveis. Renomear atualiza o nome exibido. Remover oculta o centro para novos lançamentos e preserva a referência no histórico. Alterações ficam no diário cifrado e são sincronizadas por revisão. Se remoções feitas em aparelhos diferentes esgotarem a lista, o centro inicial Pessoal fica disponível com seu último nome salvo.
 - A data-base do saldo inicial representa o início do dia. Consultas a partir dessa data usam o saldo inicial e movimentos posteriores ou do próprio dia. Consultas anteriores mostram o fluxo conhecido até o período. Ajustes ficam no histórico e afetam o caixa. Os indicadores de entradas e gastos consideram os lançamentos da categoria correspondente.
 
 ## Importação local

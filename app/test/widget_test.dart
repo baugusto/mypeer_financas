@@ -33,7 +33,7 @@ void main() {
               return batch.length;
             },
             saveAccount: (_, _) async {},
-            saveCenter: (_) async {},
+            saveCenter: (_, _) async {},
             onLock: () {},
             onTheme: () {},
           ),
@@ -61,7 +61,7 @@ void main() {
     await initializeDateFormatting('pt_BR');
     final changes = <String, AccountChange>{};
     final entries = <Entry>[];
-    final customCenters = <CostCenter>[];
+    final centerChanges = <String, CostCenterChange>{};
     final view = tester.view;
     addTearDown(view.resetPhysicalSize);
     addTearDown(view.resetDevicePixelRatio);
@@ -73,7 +73,7 @@ void main() {
           load: () async => Ledger(
             List.of(entries),
             accountChanges: Map.of(changes),
-            customCenters: List.of(customCenters),
+            costCenters: CenterCatalog(changes: Map.of(centerChanges)),
           ),
           save: (batch, {bool importing = false}) async {
             entries.addAll(batch);
@@ -88,7 +88,10 @@ void main() {
               (current?.revision ?? 0) + 1,
             );
           },
-          saveCenter: (value) async => customCenters.add(value),
+          saveCenter: (value, previous) async {
+            centerChanges[value.id] = CenterCatalog(changes: centerChanges)
+                .revise(value, previous);
+          },
           onLock: () {},
           onTheme: () {},
         ),
@@ -169,7 +172,48 @@ void main() {
     );
     await tester.tap(find.text('Salvar centro'));
     await tester.pumpAndSettle();
-    expect(customCenters.single.name, 'Casa');
+    expect(centerChanges.values.single.center.name, 'Casa');
+
+    for (final (start, name) in [
+      ('Pessoal', 'Família'),
+      ('Empresa', 'Trabalho'),
+    ]) {
+      await tester.tap(find.byTooltip('Opções de $start'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Renomear'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nome do centro de custo'),
+        name,
+      );
+      await tester.tap(find.text('Salvar centro'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Opções de $name'), findsOneWidget);
+    }
+    for (final name in ['Família', 'Casa']) {
+      await tester.tap(find.byTooltip('Opções de $name'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remover centro'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remover'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Opções de $name'), findsNothing);
+    }
+    expect(
+      CenterCatalog(changes: centerChanges).active.values.single.name,
+      'Trabalho',
+    );
+    await tester.tap(find.byTooltip('Opções de Trabalho'));
+    await tester.pumpAndSettle();
+    final remove = tester.widget<PopupMenuItem<String>>(
+      find.ancestor(
+        of: find.text('Remover centro'),
+        matching: find.byType(PopupMenuItem<String>),
+      ),
+    );
+    expect(remove.enabled, isFalse);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
 
     await tester.tap(
       find.descendant(
@@ -181,5 +225,16 @@ void main() {
     expect(find.text('Todas as contas'), findsOneWidget);
     expect(find.text('Saldo atual'), findsOneWidget);
     expect(find.text('Conferência'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Novo lançamento'));
+    await tester.pumpAndSettle();
+    expect(find.text('Trabalho'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Valor'), '15,00');
+    await tester.tap(find.text('Registrar saída'));
+    await tester.pumpAndSettle();
+    expect(entries, hasLength(2));
+    expect(entries.last.center, CostCenter.business);
   });
 }

@@ -12,7 +12,8 @@ class AccountSettings extends StatelessWidget {
     required this.onEdit,
     required this.onArchive,
     required this.onAdjustment,
-    required this.onAddCenter,
+    required this.onEditCenter,
+    required this.onRemoveCenter,
   });
 
   final Ledger ledger;
@@ -20,7 +21,8 @@ class AccountSettings extends StatelessWidget {
   final bool saving;
   final ValueChanged<FinanceAccount?> onEdit;
   final ValueChanged<FinanceAccount> onArchive, onAdjustment;
-  final VoidCallback onAddCenter;
+  final ValueChanged<CostCenter?> onEditCenter;
+  final ValueChanged<CostCenter> onRemoveCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -106,15 +108,39 @@ class AccountSettings extends StatelessWidget {
           ),
         const SizedBox(height: 18),
         Text('Centros de custo', style: theme.textTheme.titleLarge),
-        for (final center in ledger.centers.values)
+        for (final center in ledger.costCenters.active.values)
           ListTile(
+            onTap: saving ? null : () => onEditCenter(center),
             leading: const Icon(Icons.label_outline),
-            title: Text(center),
+            title: Text(
+              center.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: PopupMenuButton<String>(
+              enabled: !saving,
+              tooltip: 'Opções de ${center.name}',
+              onSelected: (action) {
+                if (action == 'rename') {
+                  onEditCenter(center);
+                } else {
+                  onRemoveCenter(center);
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'rename', child: Text('Renomear')),
+                PopupMenuItem(
+                  value: 'remove',
+                  enabled: ledger.costCenters.active.length > 1,
+                  child: const Text('Remover centro'),
+                ),
+              ],
+            ),
           ),
         Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
-            onPressed: saving ? null : onAddCenter,
+            onPressed: saving ? null : () => onEditCenter(null),
             icon: const Icon(Icons.add),
             label: const Text('Novo centro de custo'),
           ),
@@ -125,14 +151,16 @@ class AccountSettings extends StatelessWidget {
 }
 
 class CenterEditor extends StatefulWidget {
-  const CenterEditor({super.key});
+  const CenterEditor({super.key, this.center});
+
+  final CostCenter? center;
 
   @override
   State<CenterEditor> createState() => _CenterEditorState();
 }
 
 class _CenterEditorState extends State<CenterEditor> {
-  final name = TextEditingController();
+  late final name = TextEditingController(text: widget.center?.name);
   String? error;
 
   @override
@@ -143,7 +171,10 @@ class _CenterEditorState extends State<CenterEditor> {
 
   void submit() {
     try {
-      Navigator.pop(context, CostCenter(randomId(), name.text));
+      Navigator.pop(
+        context,
+        CostCenter(widget.center?.id ?? randomId(), name.text),
+      );
     } on FormatException catch (problem) {
       setState(() => error = problem.message);
     }
@@ -152,7 +183,11 @@ class _CenterEditorState extends State<CenterEditor> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('Novo centro de custo'),
+    title: Text(
+      widget.center == null
+          ? 'Novo centro de custo'
+          : 'Renomear centro de custo',
+    ),
     content: TextField(
       controller: name,
       autofocus: true,
@@ -370,7 +405,7 @@ class _BalanceAdjustmentState extends State<BalanceAdjustment> {
         payment: Payment.balance,
         account: widget.account.id,
         currency: Money.brl,
-        center: CostCenter.personal,
+        center: widget.ledger.costCenters.select(CostCenter.personal),
         amount: cents.abs(),
         fx: 1000000,
         description: note.text,

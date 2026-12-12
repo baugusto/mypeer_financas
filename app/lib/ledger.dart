@@ -144,8 +144,9 @@ abstract interface class LedgerRecord {
 }
 
 class CostCenter implements LedgerRecord {
-  CostCenter(this.id, String name) : name = name.trim() {
-    if (!_identifier.hasMatch(id) ||
+  CostCenter(this.id, String name, {this.removed = false})
+    : name = name.trim() {
+    if ((!defaults.containsKey(id) && !_identifier.hasMatch(id)) ||
         this.name.isEmpty ||
         this.name.runes.length > maxAccountName ||
         _controlCharacters.hasMatch(this.name)) {
@@ -160,12 +161,103 @@ class CostCenter implements LedgerRecord {
   @override
   final String id;
   final String name;
+  final bool removed;
 
   @override
   Map<String, Object?> toMap() => {'record': 'center', 'id': id, 'name': name};
 
   factory CostCenter.fromMap(Map<String, Object?> map) =>
       CostCenter(map['id'] as String, map['name'] as String);
+}
+
+class CostCenterChange implements LedgerRecord {
+  CostCenterChange(this.id, this.center, this.revision) {
+    if (!_identifier.hasMatch(id) || revision < 1 || revision > 0x7fffffff) {
+      throw const FormatException('Revisão de centro de custo inválida.');
+    }
+  }
+
+  @override
+  final String id;
+  final CostCenter center;
+  final int revision;
+
+  @override
+  Map<String, Object?> toMap() => {
+    'record': 'center_change',
+    'id': id,
+    'center_id': center.id,
+    'name': center.name,
+    'removed': center.removed,
+    'revision': revision,
+  };
+
+  factory CostCenterChange.fromMap(Map<String, Object?> map) =>
+      CostCenterChange(
+        map['id'] as String,
+        CostCenter(
+          map['center_id'] as String,
+          map['name'] as String,
+          removed: map['removed'] as bool,
+        ),
+        map['revision'] as int,
+      );
+}
+
+class CenterCatalog {
+  CenterCatalog({
+    Iterable<CostCenter> legacy = const [],
+    this.changes = const {},
+  }) : registered = {
+         for (final item in CostCenter.defaults.entries)
+           item.key: CostCenter(item.key, item.value),
+         for (final item in legacy) item.id: item,
+         for (final change in changes.values) change.center.id: change.center,
+       } {
+    final available = registered.values.where((item) => !item.removed).toList();
+    // Concurrent offline removals can leave the remote catalog empty.
+    active = Map.unmodifiable(
+      available.isEmpty
+          ? {CostCenter.personal: registered[CostCenter.personal]!}
+          : {for (final item in available) item.id: item},
+    );
+  }
+
+  final Map<String, CostCenterChange> changes;
+  final Map<String, CostCenter> registered;
+  late final Map<String, CostCenter> active;
+
+  String select(String preferred) =>
+      active.containsKey(preferred) ? preferred : active.keys.first;
+
+  String nameOf(String id) => registered[id]?.name ?? 'Centro de custo';
+
+  CostCenterChange revise(CostCenter center, String? previous) {
+    final latest = changes[center.id];
+    if (latest?.id != previous) {
+      throw const FormatException(
+        'O centro de custo mudou. Abra a configuração novamente.',
+      );
+    }
+    if (center.removed && active.length == 1 && active.containsKey(center.id)) {
+      throw const FormatException(
+        'Mantenha pelo menos um centro de custo ativo.',
+      );
+    }
+    final nameTaken =
+        !center.removed &&
+        active.values.any(
+          (item) =>
+              item.id != center.id &&
+              item.name.toLowerCase() == center.name.toLowerCase(),
+        );
+    if (nameTaken) {
+      throw const FormatException(
+        'Já existe um centro de custo com esse nome.',
+      );
+    }
+    return CostCenterChange(randomId(), center, (latest?.revision ?? 0) + 1);
+  }
 }
 
 class FinanceAccount {
@@ -378,6 +470,9 @@ class Entry implements LedgerRecord {
     settlementCard: map['invoice_account'] as String?,
     installments: map['installments'] as int,
   );
+
+  Entry withCenter(String value) =>
+      value == center ? this : Entry.fromMap({...toMap(), 'center': value});
 }
 
 class Invoice {
@@ -391,15 +486,12 @@ class Ledger {
   Ledger(
     this.entries, {
     this.accountChanges = const {},
-    List<CostCenter> customCenters = const [],
+    CenterCatalog? costCenters,
   }) : accounts = {
          for (final change in accountChanges.values)
            change.account.id: change.account,
        },
-       centers = {
-         ...CostCenter.defaults,
-         for (final item in customCenters) item.id: item.name,
-       } {
+       costCenters = costCenters ?? CenterCatalog() {
     for (final entry in entries) {
       for (final id in {entry.account, entry.cardAccount}) {
         final name = legacyAccountNames[id];
@@ -420,7 +512,7 @@ class Ledger {
   final List<Entry> entries;
   final Map<String, AccountChange> accountChanges;
   final Map<String, FinanceAccount> accounts;
-  final Map<String, String> centers;
+  final CenterCatalog costCenters;
 
   int balance(String month, {String? account}) {
     final first = exactDay('$month-01');

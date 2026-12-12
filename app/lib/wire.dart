@@ -81,6 +81,7 @@ Future<LedgerRecord> openRecord(Envelope envelope, SecretKey key) async {
     null => Entry.fromMap(map),
     'account' => AccountChange.fromMap(map),
     'center' => CostCenter.fromMap(map),
+    'center_change' => CostCenterChange.fromMap(map),
     _ => throw const FormatException('Tipo de registro desconhecido.'),
   };
   if (record.id != envelope.id) {

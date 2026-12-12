@@ -317,7 +317,7 @@ class LedgerScreen extends StatefulWidget {
   final Future<Ledger> Function() load;
   final Future<int> Function(List<Entry>, {bool importing}) save;
   final Future<void> Function(FinanceAccount, String?) saveAccount;
-  final Future<void> Function(CostCenter) saveCenter;
+  final Future<void> Function(CostCenter, String?) saveCenter;
   final VoidCallback onLock, onTheme;
   final ValueChanged<bool>? onPick;
   final Future<bool> Function(BuildContext)? onSync;
@@ -391,6 +391,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       if (mounted) {
         setState(() {
           ledger = latest;
+          center = latest.costCenters.select(center);
           if (editing && type != Movement.settlement) {
             final methods = entryPayments;
             if (methods.isNotEmpty && !methods.contains(payment)) {
@@ -445,22 +446,63 @@ class _LedgerScreenState extends State<LedgerScreen> {
     return await storeAccount(result, existing) ? result : null;
   }
 
-  Future<void> addCenter() async {
+  Future<void> editCenter(CostCenter? current) async {
     if (saving) return;
+    final previous = ledger.costCenters.changes[current?.id]?.id;
     final result = await showDialog<CostCenter>(
       context: context,
-      builder: (_) => const CenterEditor(),
+      builder: (_) => CenterEditor(center: current),
     );
     if (!mounted || result == null) return;
+    await storeCenter(result, previous);
+  }
+
+  Future<void> removeCenter(CostCenter value) async {
+    if (saving || ledger.costCenters.active.length == 1) return;
+    final previous = ledger.costCenters.changes[value.id]?.id;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Remover ${value.name}?'),
+        content: const Text(
+          'O centro sai dos próximos lançamentos. Os anteriores continuam no histórico.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Remover'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await storeCenter(
+      CostCenter(value.id, value.name, removed: true),
+      previous,
+    );
+  }
+
+  Future<void> storeCenter(CostCenter result, String? previous) async {
+    if (saving) return;
     setState(() => saving = true);
     try {
-      await widget.saveCenter(result);
+      await widget.saveCenter(result, previous);
       await refresh();
-      if (mounted) notify('Centro de custo cadastrado.');
+      if (mounted) {
+        notify(
+          result.removed
+              ? 'Centro de custo removido.'
+              : 'Centro de custo salvo.',
+        );
+      }
     } on FormatException catch (problem) {
       if (mounted) notify(problem.message);
     } catch (_) {
-      if (mounted) notify('Não foi possível cadastrar o centro de custo.');
+      if (mounted) notify('Não foi possível salvar o centro de custo.');
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -729,7 +771,11 @@ class _LedgerScreenState extends State<LedgerScreen> {
         ),
       );
       if (!mounted || confirmed != true) return;
-      final count = await widget.save(newRows, importing: true);
+      final defaultCenter = ledger.costCenters.select(CostCenter.personal);
+      final count = await widget.save(
+        newRows.map((entry) => entry.withCenter(defaultCenter)).toList(),
+        importing: true,
+      );
       await refresh();
       if (mounted) notify('$count lançamento(s) salvo(s) no aparelho.');
     } on PlatformException catch (problem) {
@@ -794,7 +840,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
           onEdit: editAccount,
           onArchive: toggleArchive,
           onAdjustment: adjustBalance,
-          onAddCenter: addCenter,
+          onEditCenter: editCenter,
+          onRemoveCenter: removeCenter,
         ),
         _ => summary(wide),
       };
@@ -1489,7 +1536,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                 isAdjustment(e.type) ? e.type.label : e.payment.label,
                 accountLabel(section == 2 ? e.cardAccount : e.account),
                 if (!isAdjustment(e.type) && section != 3)
-                  ledger.centers[e.center] ?? 'Centro de custo',
+                  ledger.costCenters.nameOf(e.center),
               ].join(' · '),
             ),
             trailing: Text(
@@ -1640,12 +1687,12 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Centro de custo',
                     ),
-                    items: ledger.centers.entries
+                    items: ledger.costCenters.active.values
                         .map(
                           (item) => DropdownMenuItem(
-                            value: item.key,
+                            value: item.id,
                             child: Text(
-                              item.value,
+                              item.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),

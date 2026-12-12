@@ -1,56 +1,89 @@
 # MyPeer Finanças
 
-Aplicativo financeiro local-first para Android e iPhone. O domínio reservado para sincronização e recuperação é **fin.mypeer.com.br**.
+**Controle suas contas, faturas e despesas com um aplicativo que funciona offline.**
 
-## Desenvolvimento
+O MyPeer Finanças é um app de finanças pessoais para Android e iPhone. Ele grava os lançamentos primeiro no cofre do aparelho. A sincronização cifrada é opcional e usa um servidor que você pode hospedar.
 
-O aplicativo Flutter está em [app](app). A interface usa Geist Sans, a paleta do Conversational Wise e adapta o fluxo de lançamento ao tamanho da tela.
+[Baixar APK de teste no GitHub Actions](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml) · [Arquitetura](docs/arquitetura.md) · [Contribuir](#contribua)
 
-O repositório oferece o fluxo local de lançamentos, histórico, faturas, parcelamento, moedas e importação de CSV, OFX, XLSX e PDF de texto, além do serviço de sincronização cifrada. A integração precisa ser validada com os apps assinados e os dois aparelhos antes de uso com dados reais.
+## Conheça o app
 
-## Contas e saldos
+<p align="center">
+  <img src="docs/imagens/resumo-claro.png" alt="Resumo em tema claro com saldo, entradas, gastos e sua evolução mensal" width="270" />
+  <img src="docs/imagens/contas-escuro.png" alt="Contas em tema escuro com o saldo por conta e os últimos movimentos" width="270" />
+</p>
 
-Em **Ajustes → Nova conta**, cadastre conta corrente, conta investimento, cartão de crédito, cartão de débito, cofrinho ou outras contas. Use **Ajustes → Novo centro de custo** para acrescentar opções aos lançamentos. Bancos usados na primeira versão aparecem em Ajustes e podem ser renomeados. É possível arquivar uma conta e reativá-la depois, com o saldo e histórico preservados.
+<p align="center">
+  <img src="docs/imagens/cartoes-tela-ampla.png" alt="Tela ampliada com as faturas de todos os cartões" width="690" />
+</p>
 
-O saldo inicial é informado em reais na data-base, antes dos movimentos daquele dia. Os movimentos anteriores continuam no histórico. Use **Ajustar saldo** no menu da conta para registrar uma diferença positiva ou negativa com data e motivo. Saldo inicial e ajustes entram no saldo sem compor entradas e gastos do mês.
+*Capturas da interface do app com dados fictícios.*
 
-**Contas** mostra o saldo de hoje e os últimos movimentos que alteraram o caixa. Em **Cartões**, acompanhe uma fatura ou o total em aberto de todos os cartões. Selecione a conta de origem ao pagar uma fatura.
+| Você pode | Onde encontrar |
+|---|---|
+| Acompanhar o saldo, as entradas, os gastos e o consumo por fatura, com comparação mensal | **Resumo** |
+| Conferir o saldo atual por conta ou consolidado e consultar as movimentações recentes | **Contas** |
+| Ver parcelas, faturas e pagamentos por cartão ou no consolidado | **Cartões** |
+| Registrar entradas e saídas por Pix, cartão ou voucher em reais, euros e dólares | **Novo lançamento** |
+| Importar um extrato com prévia local | **Histórico → Importar extrato** |
+| Cadastrar contas, definir saldo inicial e criar, renomear ou remover centros de custo | **Ajustes** |
 
-Cada pessoa pode instalar o app e operar seu cofre offline. A sincronização atual é individual e cada instância do servidor atende um titular. Atualize todos os aparelhos do mesmo cofre antes de sincronizar o cadastro de contas.
+O saldo inicial e os ajustes corrigem a posição da conta e ficam fora dos totais de entradas e gastos. Centros de custo removidos saem da lista de novos lançamentos e continuam identificáveis no histórico.
 
-## Executar
+## Importação de extratos
 
-    cd app
-    flutter pub get
-    flutter analyze
-    flutter test
-    flutter run
+| Formato | Perfil aceito |
+|---|---|
+| **CSV** | UTF-8, com as colunas `data;valor;descricao`. Use valores negativos para saídas. |
+| **OFX** | Extrato de conta em reais, com identificadores de transação. |
+| **XLSX** | Uma aba com Data, Descrição e Valor, ou com Débito e Crédito em colunas próprias. |
+| **PDF** | Extrato em reais com texto selecionável e linhas de data, descrição e valor. PDF escaneado exige OCR, fora da versão atual. |
 
-Use um dispositivo com bloqueio de tela configurado. O aplicativo mantém uma base SQLCipher por instalação, com chave protegida pelo sistema operacional.
+## Executar localmente
 
-O [GitHub Actions](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml) disponibiliza `mypeer-financas-android-debug` por 14 dias nos builds da branch `main`. O APK **MyPeer Finanças Teste** usa `br.com.mypeer.financas.preview`, com um cofre independente, e instala em paralelo ao app anterior. Use dados sintéticos. Se o Android recusar a instalação sobre uma prévia anterior pela diferença de assinatura, preserve qualquer instalação que contenha dados necessários.
+O app usa Flutter, SQLCipher e autenticação do aparelho. Use Flutter `3.50.3` e um aparelho ou simulador com bloqueio de tela. Para iPhone, use macOS e Xcode.
 
-## Distribuição Android
+```sh
+cd app
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
 
-O APK de distribuição usa `br.com.mypeer.financas`. Para gerar versões que o Android aceite como atualização no mesmo cofre, use sempre a mesma chave privada e um número de build crescente. Os APKs antigos do CI foram compilados com chaves de teste. Atualizar uma instalação antiga no lugar depende da chave que a assinou. Preserve o aparelho com acesso ao cofre anterior.
+Para experimentar no Android, abra uma execução concluída de **Verificação** no GitHub Actions e baixe o artefato `mypeer-financas-android-debug`. A prévia aparece como **MyPeer Finanças Teste**, com um cofre separado, e pode ser instalada ao lado do app de distribuição. Use dados fictícios na prévia. [Ações do GitHub](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml)
 
-O mantenedor guarda a keystore de distribuição fora do Git e configura estes segredos do GitHub Actions.
+O serviço de sincronização usa Go, SQLite, Docker e passkeys. Uma instância atende um titular. Cada cofre pode ser usado offline sem configurar o serviço.
+
+```sh
+cd server
+go test ./...
+docker compose up --build
+```
+
+O Compose local publica a porta em loopback. A configuração do domínio, TLS, credenciais e recuperação está descrita na documentação. [Arquitetura e implantação](docs/arquitetura.md)
+
+## Contribua
+
+Usa o app ou quer ajudar a evoluí-lo? Temos espaço para sugestões de interface, acessibilidade, suporte a layouts de extrato e correções.
+
+1. Abra uma issue com o cenário, a versão do app e o que você esperava que acontecesse. Para importação, anexe um exemplo fictício no mesmo formato. [Abrir issue](https://github.com/baugusto/mypeer_financas/issues/new)
+2. Se quiser implementar a mudança, faça um fork, crie uma branch e abra um pull request com uma descrição curta e o resultado dos testes. Para mudanças de interface, inclua uma captura com dados fictícios. [Abrir pull request](https://github.com/baugusto/mypeer_financas/pulls)
+
+<details>
+<summary>Distribuição Android para mantenedores</summary>
+
+O APK de distribuição usa `br.com.mypeer.financas`. Atualizações no mesmo cofre exigem a mesma chave de assinatura e um número de build crescente. A substituição de uma instalação antiga depende da chave com que ela foi assinada. Preserve qualquer instalação que contenha dados necessários.
+
+Guarde a keystore fora do Git e configure os segredos no GitHub Actions.
 
 | Segredo | Valor |
 |---|---|
-| `FIN_ANDROID_KEYSTORE_BASE64` | Keystore de distribuição codificada em Base64. |
-| `FIN_ANDROID_STORE_PASSWORD` | Senha da keystore. |
-| `FIN_ANDROID_KEY_ALIAS` | Alias da chave. |
-| `FIN_ANDROID_KEY_PASSWORD` | Senha da chave. |
+| `FIN_ANDROID_KEYSTORE_BASE64` | Keystore de distribuição codificada em Base64 |
+| `FIN_ANDROID_STORE_PASSWORD` | Senha da keystore |
+| `FIN_ANDROID_KEY_ALIAS` | Alias da chave |
+| `FIN_ANDROID_KEY_PASSWORD` | Senha da chave |
 
-Configure a variável `FIN_ANDROID_CERT_SHA256` com o SHA-256 público do certificado. Execute manualmente **Verificação** na branch `main` para gerar `mypeer-financas-android-release`. O job confere o certificado do APK antes de disponibilizar o artefato.
+Configure a variável `FIN_ANDROID_CERT_SHA256` com o SHA-256 público do certificado. Execute manualmente **Verificação** na branch `main` para gerar `mypeer-financas-android-release`. A automação confere a assinatura antes de disponibilizar o APK.
 
-A arquitetura e os critérios de entrega estão em [docs/arquitetura.md](docs/arquitetura.md).
-
-Para testar o serviço:
-
-    cd server
-    go test ./...
-    docker compose up --build
-
-O Compose mantém a porta em loopback. Em produção, o tráfego passa pelo Traefik e pelo domínio configurado.
+</details>
