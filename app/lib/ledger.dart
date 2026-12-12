@@ -2,13 +2,27 @@ import 'dart:math';
 
 import 'package:intl/intl.dart';
 
-enum Movement { income, expense, settlement }
+enum Movement { income, expense, settlement, adjustmentIn, adjustmentOut }
 
-enum Payment { pix, card, voucher }
+enum Payment { pix, card, voucher, balance }
 
 enum Money { brl, eur, usd }
 
-enum Account { itau, nubank, arq, picpay, wize }
+enum AccountKind {
+  checking,
+  savings,
+  cash,
+  investment,
+  card,
+  bankAndCard,
+  other,
+}
+
+extension AccountCapabilities on AccountKind {
+  bool get hasCash => this != AccountKind.card;
+  bool get hasCard =>
+      this == AccountKind.card || this == AccountKind.bankAndCard;
+}
 
 enum CostCenter { personal, business }
 
@@ -17,17 +31,21 @@ extension Labels on Enum {
     Movement.income => 'Entrada',
     Movement.expense => 'Saída',
     Movement.settlement => 'Pagamento de fatura',
+    Movement.adjustmentIn || Movement.adjustmentOut => 'Ajuste de saldo',
     Payment.pix => 'Pix',
     Payment.card => 'Cartão',
     Payment.voucher => 'Voucher',
+    Payment.balance => 'Saldo',
     Money.brl => 'BRL',
     Money.eur => 'EUR',
     Money.usd => 'USD',
-    Account.itau => 'Itaú',
-    Account.nubank => 'Nubank',
-    Account.arq => 'ARQ',
-    Account.picpay => 'PicPay',
-    Account.wize => 'Wize',
+    AccountKind.checking => 'Conta corrente',
+    AccountKind.savings => 'Poupança',
+    AccountKind.cash => 'Carteira',
+    AccountKind.investment => 'Investimento',
+    AccountKind.card => 'Cartão de crédito',
+    AccountKind.bankAndCard => 'Conta e cartão',
+    AccountKind.other => 'Outra',
     CostCenter.personal => 'Pessoal',
     CostCenter.business => 'Empresa',
     _ => name,
@@ -36,6 +54,23 @@ extension Labels on Enum {
 
 const maxAmount = 99999999999;
 const maxDescription = 240;
+const maxAccountName = 45;
+const legacyAccountNames = {
+  'itau': 'Itaú',
+  'nubank': 'Nubank',
+  'arq': 'ARQ',
+  'picpay': 'PicPay',
+  'wize': 'Wize',
+};
+
+final _identifier = RegExp(r'^[a-f0-9]{32}$');
+final _controlCharacters = RegExp(r'[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]');
+
+bool validAccountId(String id) =>
+    _identifier.hasMatch(id) || legacyAccountNames.containsKey(id);
+
+bool isAdjustment(Movement type) =>
+    type == Movement.adjustmentIn || type == Movement.adjustmentOut;
 
 String dayKey(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 String monthKey(DateTime date) => DateFormat('yyyy-MM').format(date);
@@ -68,6 +103,14 @@ int decimalUnits(String input, int scale) {
   );
 }
 
+int signedCents(String input) {
+  final value = input.trim();
+  final negative = value.startsWith('-');
+  final digits = negative || value.startsWith('+') ? value.substring(1) : value;
+  final cents = decimalUnits(digits, 2);
+  return negative ? -cents : cents;
+}
+
 String randomId() {
   final source = Random.secure();
   return List.generate(
@@ -76,7 +119,99 @@ String randomId() {
   ).join();
 }
 
-class Entry {
+abstract interface class LedgerRecord {
+  String get id;
+  Map<String, Object?> toMap();
+}
+
+class FinanceAccount {
+  FinanceAccount({
+    required this.id,
+    required String name,
+    required this.kind,
+    this.archived = false,
+    this.openingCents = 0,
+    this.openingDay,
+  }) : name = name.trim() {
+    if (!validAccountId(id) ||
+        this.name.isEmpty ||
+        this.name.runes.length > maxAccountName ||
+        _controlCharacters.hasMatch(this.name)) {
+      throw const FormatException('Informe um nome de conta válido.');
+    }
+    if (openingCents.abs() > maxAmount ||
+        (openingDay == null && openingCents != 0) ||
+        (!hasCash && openingDay != null)) {
+      throw const FormatException('Saldo inicial inválido para esta conta.');
+    }
+    if (openingDay != null) exactDay(openingDay!);
+  }
+
+  final String id, name;
+  final AccountKind kind;
+  final bool archived;
+  final int openingCents;
+  final String? openingDay;
+
+  bool get hasCash => kind.hasCash;
+  bool get hasCard => kind.hasCard;
+
+  FinanceAccount setArchived(bool value) => FinanceAccount(
+    id: id,
+    name: name,
+    kind: kind,
+    archived: value,
+    openingCents: openingCents,
+    openingDay: openingDay,
+  );
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'name': name,
+    'kind': kind.name,
+    'archived': archived,
+    'opening_cents': openingCents,
+    'opening_day': openingDay,
+  };
+
+  factory FinanceAccount.fromMap(Map<String, Object?> map) => FinanceAccount(
+    id: map['id'] as String,
+    name: map['name'] as String,
+    kind: AccountKind.values.byName(map['kind'] as String),
+    archived: map['archived'] as bool,
+    openingCents: map['opening_cents'] as int,
+    openingDay: map['opening_day'] as String?,
+  );
+}
+
+class AccountChange implements LedgerRecord {
+  AccountChange(this.id, this.account, this.revision) {
+    if (!_identifier.hasMatch(id) || revision < 1 || revision > 0x7fffffff) {
+      throw const FormatException('Revisão de conta inválida.');
+    }
+  }
+
+  @override
+  final String id;
+  final FinanceAccount account;
+  final int revision;
+
+  @override
+  Map<String, Object?> toMap() => {
+    'record': 'account',
+    'id': id,
+    'revision': revision,
+    'account': account.toMap(),
+  };
+
+  factory AccountChange.fromMap(Map<String, Object?> map) => AccountChange(
+    map['id'] as String,
+    FinanceAccount.fromMap(map['account'] as Map<String, Object?>),
+    map['revision'] as int,
+  );
+}
+
+class Entry implements LedgerRecord {
   Entry({
     required this.id,
     required this.date,
@@ -89,18 +224,24 @@ class Entry {
     required this.fx,
     required String description,
     this.invoice,
+    this.settlementCard,
     this.installments = 1,
   }) : description = description.trim() {
     exactDay(date);
-    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
+    if (!_identifier.hasMatch(id) ||
+        !validAccountId(account) ||
         amount < 1 ||
         amount > maxAmount ||
         fx < 1 ||
         fx > 1000000000 ||
         (currency == Money.brl && fx != 1000000) ||
         this.description.runes.length > maxDescription ||
-        RegExp(r'[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]')
-            .hasMatch(this.description) ||
+        _controlCharacters.hasMatch(this.description) ||
+        (isAdjustment(type) != (payment == Payment.balance)) ||
+        (isAdjustment(type) && currency != Money.brl) ||
+        (settlementCard != null &&
+            (type != Movement.settlement ||
+                !validAccountId(settlementCard!))) ||
         installments < 1 ||
         installments > 48 ||
         (installments > 1 &&
@@ -122,12 +263,13 @@ class Entry {
     }
   }
 
-  final String id, date, description;
-  final String? invoice;
+  @override
+  final String id;
+  final String date, description, account;
+  final String? invoice, settlementCard;
   final Movement type;
   final Payment payment;
   final Money currency;
-  final Account account;
   final CostCenter center;
   final int amount, fx, installments;
 
@@ -136,9 +278,13 @@ class Entry {
               BigInt.from(1000000))
           .toInt();
 
-  int get cashDelta => payment != Payment.pix
+  bool get isCredit => type == Movement.income || type == Movement.adjustmentIn;
+
+  String get cardAccount => settlementCard ?? account;
+
+  int get cashDelta => payment != Payment.pix && payment != Payment.balance
       ? 0
-      : type == Movement.income
+      : isCredit
       ? amountBrl
       : -amountBrl;
 
@@ -154,6 +300,7 @@ class Entry {
     return type == Movement.income ? -part : part;
   }
 
+  @override
   Map<String, Object?> toMap() => {
     'id': id,
     'date': date,
@@ -162,7 +309,8 @@ class Entry {
     'type': type.name,
     'payment': payment.name,
     'currency': currency.name,
-    'account': account.name,
+    'account': account,
+    if (settlementCard != null) 'invoice_account': settlementCard,
     'center': center.name,
     'amount': amount,
     'fx': fx,
@@ -175,12 +323,13 @@ class Entry {
     type: Movement.values.byName(map['type'] as String),
     payment: Payment.values.byName(map['payment'] as String),
     currency: Money.values.byName(map['currency'] as String),
-    account: Account.values.byName(map['account'] as String),
+    account: map['account'] as String,
     center: CostCenter.values.byName(map['center'] as String),
     amount: map['amount'] as int,
     fx: map['fx'] as int,
     description: map['description'] as String,
     invoice: map['invoice'] as String?,
+    settlementCard: map['invoice_account'] as String?,
     installments: map['installments'] as int,
   );
 }
@@ -192,21 +341,67 @@ class Invoice {
 }
 
 class Ledger {
-  const Ledger(this.entries);
+  Ledger(this.entries, {this.accountChanges = const {}})
+    : accounts = {
+        for (final change in accountChanges.values)
+          change.account.id: change.account,
+      } {
+    for (final entry in entries) {
+      for (final id in {entry.account, entry.cardAccount}) {
+        final name = legacyAccountNames[id];
+        if (name != null) {
+          accounts.putIfAbsent(
+            id,
+            () => FinanceAccount(
+              id: id,
+              name: name,
+              kind: AccountKind.bankAndCard,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   final List<Entry> entries;
+  final Map<String, AccountChange> accountChanges;
+  final Map<String, FinanceAccount> accounts;
 
-  int balance(String month, {Account? account}) => entries
-      .where(
-        (e) =>
-            (account == null || e.account == account) &&
-            e.date.substring(0, 7).compareTo(month) <= 0,
-      )
-      .fold(0, (total, e) => total + e.cashDelta);
+  int balance(String month, {String? account}) {
+    final first = exactDay('$month-01');
+    return _balance(dayKey(DateTime(first.year, first.month + 1, 0)), account);
+  }
 
-  Invoice invoice(Account account, String month) {
+  int balanceOn(DateTime date, {String? account}) =>
+      _balance(dayKey(date), account);
+
+  int _balance(String date, String? account) {
+    var total = 0;
+    for (final item in accounts.values) {
+      final opening = item.openingDay;
+      if ((account == null || account == item.id) &&
+          opening != null &&
+          opening.compareTo(date) <= 0) {
+        total += item.openingCents;
+      }
+    }
+    for (final entry in entries) {
+      final opening = accounts[entry.account]?.openingDay;
+      if ((account == null || account == entry.account) &&
+          entry.date.compareTo(date) <= 0 &&
+          (opening == null ||
+              opening.compareTo(date) > 0 ||
+              entry.date.compareTo(opening) >= 0)) {
+        total += entry.cashDelta;
+      }
+    }
+    return total;
+  }
+
+  Invoice invoice(String account, String month) {
     var charges = 0;
     var paid = 0;
-    for (final entry in entries.where((e) => e.account == account)) {
+    for (final entry in entries.where((e) => e.cardAccount == account)) {
       charges += entry.invoiceDelta(month);
       if (entry.type == Movement.settlement && entry.invoice == month) {
         paid += entry.amountBrl;
@@ -215,7 +410,11 @@ class Ledger {
     return Invoice(charges, paid);
   }
 
-  int income(String month, {Account? account}) => entries
+  int cardSpending(String month, {String? account}) => entries
+      .where((entry) => account == null || entry.account == account)
+      .fold(0, (total, entry) => total + entry.invoiceDelta(month));
+
+  int income(String month, {String? account}) => entries
       .where(
         (e) =>
             (account == null || e.account == account) &&
@@ -225,7 +424,7 @@ class Ledger {
       )
       .fold(0, (total, e) => total + e.amountBrl);
 
-  int spending(String month, {Account? account}) => entries
+  int spending(String month, {String? account}) => entries
       .where((e) => account == null || e.account == account)
       .fold(
         0,

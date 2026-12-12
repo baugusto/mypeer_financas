@@ -7,10 +7,10 @@ import 'package:xml/xml.dart';
 import 'import_csv.dart';
 import 'ledger.dart';
 
-Future<List<Entry>> readOfx(List<int> bytes, Account account) =>
+Future<List<Entry>> readOfx(List<int> bytes, String account) =>
     Isolate.run(() => decodeOfx(bytes, account));
 
-List<Entry> decodeOfx(List<int> bytes, Account account) {
+List<Entry> decodeOfx(List<int> bytes, String account) {
   if (bytes.isEmpty || bytes.length > maxImportBytes || bytes.contains(0)) {
     throw const FormatException(
       'Arquivo OFX vazio, inválido ou maior que 2 MB.',
@@ -140,7 +140,7 @@ List<Entry> decodeOfx(List<int> bytes, Account account) {
         ? row['NAME']!
         : row['MEMO'] ?? '';
     final identifier = sha256
-        .convert(utf8.encode(jsonEncode(['ofx-v1', account.name, fit])))
+        .convert(utf8.encode(jsonEncode(['ofx-v1', account, fit])))
         .toString()
         .substring(0, 32);
     return Entry(

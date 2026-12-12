@@ -56,16 +56,16 @@ SecretKeyData parseRecoveryKey(String input) {
 
 List<int> _context(String id) => utf8.encode('fin.mypeer.com.br/entry/v1/$id');
 
-Future<Envelope> sealEntry(Entry entry, SecretKey key) async {
+Future<Envelope> sealRecord(LedgerRecord record, SecretKey key) async {
   final box = await _cipher.encrypt(
-    utf8.encode(jsonEncode(entry.toMap())),
+    utf8.encode(jsonEncode(record.toMap())),
     secretKey: key,
-    aad: _context(entry.id),
+    aad: _context(record.id),
   );
-  return Envelope(entry.id, box.nonce, [...box.cipherText, ...box.mac.bytes]);
+  return Envelope(record.id, box.nonce, [...box.cipherText, ...box.mac.bytes]);
 }
 
-Future<Entry> openEntry(Envelope envelope, SecretKey key) async {
+Future<LedgerRecord> openRecord(Envelope envelope, SecretKey key) async {
   final cut = envelope.ciphertext.length - 16;
   final plaintext = await _cipher.decrypt(
     SecretBox(
@@ -76,11 +76,14 @@ Future<Entry> openEntry(Envelope envelope, SecretKey key) async {
     secretKey: key,
     aad: _context(envelope.id),
   );
-  final entry = Entry.fromMap(
-    jsonDecode(utf8.decode(plaintext)) as Map<String, Object?>,
-  );
-  if (entry.id != envelope.id) {
+  final map = jsonDecode(utf8.decode(plaintext)) as Map<String, Object?>;
+  final record = switch (map['record']) {
+    null => Entry.fromMap(map),
+    'account' => AccountChange.fromMap(map),
+    _ => throw const FormatException('Tipo de registro desconhecido.'),
+  };
+  if (record.id != envelope.id) {
     throw const FormatException('Identificador incompatível.');
   }
-  return entry;
+  return record;
 }

@@ -8,6 +8,8 @@ O app Flutter roda em Android e iPhone. A conta de sincronização usa o RP ID `
 - O Android usa armazenamento de chave associado à autenticação por operação. O iOS usa a classe do Keychain que exige código do aparelho e uma política de presença. O app mascara a interface ao sair do primeiro plano. A coleta de um arquivo e o prompt de passkey são fluxos do sistema iniciados pelo usuário.
 - Um lançamento e sua linha de fila são gravados na mesma transação. O app calcula saldo, fatura, gastos, parcelas e conversão localmente. Uma compra no cartão não baixa o caixa. O pagamento baixa o caixa sem repetir a despesa. Vouchers ficam no histórico.
 - Valores monetários são inteiros em centavos. O câmbio é fixado a seis casas e convertido com arredondamento em inteiros. O rateio de parcelas conserva o total.
+- Contas são identificadas por chaves estáveis. O nome exibido pode mudar sem alterar referências de lançamentos ou de deduplicação. Bancos usados pelo esquema anterior mantêm seus identificadores. A migração é aditiva e preserva a fila existente.
+- A data-base do saldo inicial representa o início do dia. Consultas a partir dessa data usam o saldo inicial e movimentos posteriores ou do próprio dia. Consultas anteriores mostram o fluxo conhecido até o período. Ajustes ficam no histórico e afetam o caixa. Os indicadores de entradas e gastos consideram os lançamentos da categoria correspondente.
 
 ## Importação local
 
@@ -23,7 +25,7 @@ O seletor nativo entrega o arquivo escolhido. O parser valida o formato e o cont
 
 O servidor autentica a passkey com WebAuthn, verifica o usuário e emite uma sessão curta. O aplicativo gera ou recebe uma chave de recuperação de 256 bits. Essa chave permanece no cofre local e deve ser guardada separadamente. É usada no aparelho para cifrar e verificar cada lançamento com AES-256-GCM. O servidor recebe um identificador, nonce e conteúdo cifrado. Uma confirmação repetida retorna a mesma sequência. A fila é baixada apenas após o servidor confirmar o lote.
 
-Nesta versão a sincronização é iniciada pelo usuário e cobre lançamentos imutáveis adicionados em qualquer dos aparelhos autorizados. A leitura percorre lotes do diário para permitir a reconstrução em um aparelho vazio. Conflitos de identidade não sobrescrevem valores. Edição e exclusão sincronizadas, cadastro de passkeys adicionais, revogação por aparelho, rotação de chave, exportação de backup portátil RSA-OAEP e automação em segundo plano são etapas posteriores. O SQLCipher usa AES, inclusive quando um futuro envelope de exportação utilizar RSA.
+Nesta versão a sincronização é iniciada pelo usuário e cobre lançamentos imutáveis e revisões de contas, inclusive saldo inicial e arquivamento. A leitura percorre lotes do diário para permitir a reconstrução em um aparelho vazio. Para cada conta prevalece a maior revisão. Se aparelhos editarem offline a mesma revisão, o identificador da operação desempata de forma consistente. As duas revisões ficam no diário. Atualize os aparelhos do cofre antes de sincronizar, pois versões anteriores leem apenas lançamentos. Cada instância do servidor atende um titular. Edição e exclusão de lançamentos sincronizadas, cadastro de passkeys adicionais, revogação por aparelho, rotação de chave, exportação de backup portátil RSA-OAEP e automação em segundo plano são etapas posteriores. O SQLCipher usa AES, inclusive quando um futuro envelope de exportação utilizar RSA.
 
 ## Serviço e recuperação
 

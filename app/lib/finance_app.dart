@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'account_settings.dart';
 import 'import_csv.dart';
 import 'import_ofx.dart';
 import 'ledger.dart';
@@ -67,6 +68,7 @@ class FinanceApp extends StatefulWidget {
 }
 
 class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
+  final navigator = GlobalKey<NavigatorState>();
   Vault? vault;
   Future<void>? closing;
   bool opening = false, veiled = false, picking = false;
@@ -117,6 +119,7 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     if (vault == null) return;
     lockGeneration++;
     final old = vault!;
+    navigator.currentState?.popUntil((route) => route.isFirst);
     setState(() => vault = null);
     closing = old.close();
     unawaited(closing);
@@ -136,6 +139,7 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: navigator,
     title: 'MyPeer Finanças',
     debugShowCheckedModeBanner: false,
     locale: const Locale('pt', 'BR'),
@@ -187,8 +191,9 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
             ),
           )
         : LedgerScreen(
-            load: vault!.readEntries,
+            load: vault!.readLedger,
             save: vault!.saveAll,
+            saveAccount: vault!.saveAccount,
             onLock: lock,
             onTheme: () => setState(() {
               final isDark =
@@ -224,14 +229,16 @@ class LedgerScreen extends StatefulWidget {
     super.key,
     required this.load,
     required this.save,
+    required this.saveAccount,
     required this.onLock,
     required this.onTheme,
     this.onPick,
     this.onSync,
   });
 
-  final Future<List<Entry>> Function() load;
+  final Future<Ledger> Function() load;
   final Future<int> Function(List<Entry>, {bool importing}) save;
+  final Future<void> Function(FinanceAccount, String?) saveAccount;
   final VoidCallback onLock, onTheme;
   final ValueChanged<bool>? onPick;
   final Future<bool> Function(BuildContext)? onSync;
@@ -247,16 +254,40 @@ class _LedgerScreenState extends State<LedgerScreen> {
   final parts = TextEditingController(text: '1');
   final search = TextEditingController();
   late DateTime month, date, invoiceMonth;
-  Account? filter;
-  Account account = Account.itau;
-  Account card = Account.itau;
+  String? filter, account, card, invoiceCard;
   Movement type = Movement.expense;
   Payment payment = Payment.pix;
   Money currency = Money.brl;
   CostCenter center = CostCenter.personal;
-  List<Entry> entries = [];
+  Ledger ledger = Ledger([]);
   bool editing = false, saving = false, loading = true;
   int section = 0;
+
+  List<Entry> get entries => ledger.entries;
+
+  List<FinanceAccount> get accounts =>
+      ledger.accounts.values.toList()..sort((a, b) {
+        if (a.archived != b.archived) return a.archived ? 1 : -1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+
+  List<FinanceAccount> get cashAccounts =>
+      accounts.where((item) => item.hasCash && !item.archived).toList();
+
+  List<FinanceAccount> get creditAccounts =>
+      accounts.where((item) => item.hasCard && !item.archived).toList();
+
+  List<FinanceAccount> get entryAccounts =>
+      payment == Payment.card ? creditAccounts : cashAccounts;
+
+  List<Payment> get entryPayments => [
+    if (cashAccounts.isNotEmpty) Payment.pix,
+    if (creditAccounts.isNotEmpty) Payment.card,
+    if (cashAccounts.isNotEmpty) Payment.voucher,
+  ];
+
+  FinanceAccount? selectedAccount(List<FinanceAccount> options, String? id) =>
+      options.where((item) => item.id == id).firstOrNull ?? options.firstOrNull;
 
   @override
   void initState() {
@@ -277,7 +308,17 @@ class _LedgerScreenState extends State<LedgerScreen> {
   Future<void> refresh() async {
     try {
       final latest = await widget.load();
-      if (mounted) setState(() => entries = latest);
+      if (mounted) {
+        setState(() {
+          ledger = latest;
+          if (editing && type != Movement.settlement) {
+            final methods = entryPayments;
+            if (methods.isNotEmpty && !methods.contains(payment)) {
+              payment = methods.first;
+            }
+          }
+        });
+      }
     } catch (_) {
       if (mounted) notify('Não foi possível ler o cofre.');
     } finally {
@@ -289,8 +330,112 @@ class _LedgerScreenState extends State<LedgerScreen> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
 
-  void newEntry({bool forInvoice = false}) {
+  Future<FinanceAccount?> editAccount(FinanceAccount? current) async {
+    if (saving) return null;
+    final existing = ledger.accountChanges[current?.id]?.id;
+    final usedForCash =
+        current?.openingDay != null ||
+        entries.any(
+          (entry) =>
+              entry.account == current?.id && entry.payment != Payment.card,
+        );
+    final usedForCard = entries.any(
+      (entry) =>
+          entry.cardAccount == current?.id &&
+          (entry.payment == Payment.card || entry.type == Movement.settlement),
+    );
+    final kinds = AccountKind.values
+        .where(
+          (kind) =>
+              kind == current?.kind ||
+              ((!usedForCash || kind.hasCash) &&
+                  (!usedForCard || kind.hasCard)),
+        )
+        .toList();
+    final result = await showDialog<FinanceAccount>(
+      context: context,
+      builder: (_) => AccountEditor(account: current, kinds: kinds),
+    );
+    if (!mounted || result == null) return null;
+    return await storeAccount(result, existing) ? result : null;
+  }
+
+  Future<bool> storeAccount(FinanceAccount value, String? previous) async {
+    if (saving) return false;
+    setState(() => saving = true);
+    try {
+      await widget.saveAccount(value, previous);
+      await refresh();
+      if (mounted) notify('Conta salva neste aparelho.');
+      return true;
+    } on FormatException catch (error) {
+      if (mounted) notify(error.message);
+    } catch (_) {
+      if (mounted) notify('Não foi possível salvar a conta.');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+    return false;
+  }
+
+  Future<void> toggleArchive(FinanceAccount value) async {
+    final previous = ledger.accountChanges[value.id]?.id;
+    if (!value.archived) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text('Arquivar ${value.name}?'),
+          content: const Text(
+            'O saldo, as faturas e o histórico continuam no painel.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Arquivar'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirm != true) return;
+    }
+    await storeAccount(value.setArchived(!value.archived), previous);
+  }
+
+  Future<void> adjustBalance(FinanceAccount value) async {
+    if (saving || value.archived || !value.hasCash) return;
+    final result = await showDialog<Entry>(
+      context: context,
+      builder: (_) => BalanceAdjustment(account: value, ledger: ledger),
+    );
+    if (!mounted || result == null) return;
+    setState(() => saving = true);
+    try {
+      await widget.save([result]);
+      await refresh();
+      if (mounted) notify('Ajuste registrado no histórico.');
+    } catch (_) {
+      if (mounted) notify('Não foi possível registrar o ajuste.');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> newEntry({String? forCard}) async {
     if (saving) return;
+    final forInvoice = forCard != null;
+    if (cashAccounts.isEmpty && (forInvoice || creditAccounts.isEmpty)) {
+      final created = await editAccount(null);
+      if (!mounted || created == null) return;
+      if (forInvoice && !created.hasCash) {
+        notify('Cadastre uma conta de pagamento para quitar a fatura.');
+        return;
+      }
+      account = created.id;
+    }
     amount.clear();
     detail.clear();
     fx.clear();
@@ -299,12 +444,13 @@ class _LedgerScreenState extends State<LedgerScreen> {
       editing = true;
       date = DateTime.now();
       invoiceMonth = forInvoice ? month : DateTime(date.year, date.month);
+      invoiceCard = forCard;
       type = forInvoice ? Movement.settlement : Movement.expense;
-      payment = Payment.pix;
+      payment = cashAccounts.isNotEmpty ? Payment.pix : Payment.card;
       currency = Money.brl;
       if (forInvoice) {
-        account = card;
-        final due = Ledger(entries).invoice(card, monthKey(month)).outstanding;
+        account = selectedAccount(cashAccounts, forCard)?.id;
+        final due = ledger.invoice(forCard, monthKey(month)).outstanding;
         if (due > 0) {
           amount.text =
               '${due ~/ 100},${(due % 100).toString().padLeft(2, '0')}';
@@ -316,12 +462,17 @@ class _LedgerScreenState extends State<LedgerScreen> {
   Future<void> record() async {
     if (saving) return;
     try {
+      final selected = selectedAccount(entryAccounts, account);
+      if (selected == null) {
+        throw const FormatException('Selecione uma conta ativa.');
+      }
       final entry = Entry(
         id: randomId(),
         date: dayKey(date),
         type: type,
         payment: payment,
-        account: account,
+        account: selected.id,
+        settlementCard: invoiceCard == selected.id ? null : invoiceCard,
         currency: currency,
         center: center,
         amount: decimalUnits(amount.text, 2),
@@ -356,15 +507,23 @@ class _LedgerScreenState extends State<LedgerScreen> {
 
   Future<void> importStatement() async {
     if (saving) return;
-    final chosen = await showDialog<Account>(
+    if (cashAccounts.isEmpty) {
+      final created = await editAccount(null);
+      if (!mounted || created == null) return;
+      if (!created.hasCash) {
+        notify('Escolha uma conta com saldo para importar um extrato.');
+        return;
+      }
+    }
+    final chosen = await showDialog<FinanceAccount>(
       context: context,
       builder: (ctx) => SimpleDialog(
         title: const Text('Conta do extrato'),
-        children: Account.values
+        children: cashAccounts
             .map(
               (a) => SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, a),
-                child: Text(a.label),
+                child: Text(a.name),
               ),
             )
             .toList(),
@@ -396,8 +555,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
         bytes.addAll(chunk);
       }
       final rows = suffix == 'ofx'
-          ? await readOfx(bytes, chosen)
-          : await readCsv(bytes, chosen);
+          ? await readOfx(bytes, chosen.id)
+          : await readCsv(bytes, chosen.id);
       if (!mounted) return;
       final ids = entries.map((e) => e.id).toSet();
       final newRows = rows.where((e) => !ids.contains(e.id)).toList();
@@ -408,7 +567,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('${newRows.length} lançamentos em ${chosen.label}'),
+          title: Text('${newRows.length} lançamentos em ${chosen.name}'),
           content: SizedBox(
             width: 420,
             child: Column(
@@ -498,10 +657,19 @@ class _LedgerScreenState extends State<LedgerScreen> {
         (Icons.grid_view_rounded, 'Resumo'),
         (Icons.receipt_long, 'Histórico'),
         (Icons.credit_card, 'Cartões'),
+        (Icons.settings_outlined, 'Ajustes'),
       ];
       final page = switch (section) {
         1 => history(),
         2 => cards(),
+        3 => AccountSettings(
+          ledger: ledger,
+          accounts: accounts,
+          saving: saving,
+          onEdit: editAccount,
+          onArchive: toggleArchive,
+          onAdjustment: adjustBalance,
+        ),
         _ => summary(wide),
       };
       return Scaffold(
@@ -562,7 +730,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     Expanded(
                       child: Column(
                         children: [
-                          toolbar(wide: true),
+                          if (section != 3) toolbar(wide: true),
                           Expanded(
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -581,19 +749,20 @@ class _LedgerScreenState extends State<LedgerScreen> {
               ? entryForm()
               : Column(
                   children: [
-                    toolbar(wide: false),
+                    if (section != 3) toolbar(wide: false),
                     Expanded(child: page),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: saving ? null : newEntry,
-                          icon: const Icon(Icons.add),
-                          label: const Text('Novo lançamento'),
+                    if (section != 3)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: saving ? null : newEntry,
+                            icon: const Icon(Icons.add),
+                            label: const Text('Novo lançamento'),
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
         ),
@@ -638,19 +807,31 @@ class _LedgerScreenState extends State<LedgerScreen> {
             ),
           ],
         ),
-        if (section != 2)
-          DropdownButton<Account?>(
-            value: filter,
-            items: [
-              const DropdownMenuItem(
-                value: null,
-                child: Text('Todas as contas'),
-              ),
-              ...Account.values.map(
-                (a) => DropdownMenuItem(value: a, child: Text(a.label)),
-              ),
-            ],
-            onChanged: (value) => setState(() => filter = value),
+        if (section != 2 && accounts.isNotEmpty)
+          SizedBox(
+            width: 162,
+            child: DropdownButton<String>(
+              value: ledger.accounts.containsKey(filter) ? filter : '',
+              isExpanded: true,
+              items: [
+                const DropdownMenuItem(
+                  value: '',
+                  child: Text('Todas as contas'),
+                ),
+                ...accounts.map(
+                  (a) => DropdownMenuItem(
+                    value: a.id,
+                    child: Text(
+                      a.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: (value) =>
+                  setState(() => filter = value == '' ? null : value),
+            ),
           ),
         if (wide && !editing)
           FilledButton.icon(
@@ -663,7 +844,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
   );
 
   Widget summary(bool wide) {
-    final ledger = Ledger(entries), key = monthKey(month);
+    final key = monthKey(month);
     final flows = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -689,9 +870,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         const SizedBox(height: 10),
         trend(
           'Consumo por fatura',
-          (m) => Account.values
-              .where((a) => filter == null || a == filter)
-              .fold(0, (v, a) => v + ledger.invoice(a, m).charges),
+          (m) => ledger.cardSpending(m, account: filter),
         ),
       ],
     );
@@ -846,15 +1025,43 @@ class _LedgerScreenState extends State<LedgerScreen> {
   );
 
   Widget cards() {
-    final ledger = Ledger(entries);
-    final current = ledger.invoice(card, monthKey(month));
+    final options = accounts
+        .where(
+          (item) =>
+              item.hasCard ||
+              entries.any(
+                (entry) =>
+                    entry.cardAccount == item.id && entry.invoice != null,
+              ),
+        )
+        .toList();
+    final chosen = selectedAccount(options, card);
+    if (chosen == null) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Cadastre um cartão para acompanhar faturas e parcelas.'),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: saving ? null : () => setState(() => section = 3),
+              icon: const Icon(Icons.settings_outlined),
+              label: const Text('Gerenciar contas'),
+            ),
+          ),
+        ],
+      );
+    }
+    final cardId = chosen.id;
+    final current = ledger.invoice(cardId, monthKey(month));
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        choice(
+        accountChoice(
           'Cartão',
-          card,
-          Account.values,
+          chosen,
+          options,
           (value) => setState(() => card = value),
         ),
         const SizedBox(height: 10),
@@ -867,7 +1074,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
           child: OutlinedButton(
             onPressed: saving || current.outstanding == 0
                 ? null
-                : () => newEntry(forInvoice: true),
+                : () => newEntry(forCard: cardId),
             child: const Text('Registrar pagamento'),
           ),
         ),
@@ -885,7 +1092,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
               brl(
                 ledger
                     .invoice(
-                      card,
+                      cardId,
                       monthKey(DateTime(month.year, month.month + i)),
                     )
                     .charges,
@@ -896,7 +1103,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         ...rows(
           entries.where(
             (e) =>
-                e.account == card &&
+                e.cardAccount == cardId &&
                 (e.invoiceDelta(monthKey(month)) != 0 ||
                     (e.type == Movement.settlement &&
                         e.invoice == monthKey(month))),
@@ -922,7 +1129,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
             leading: Icon(
               e.payment == Payment.card
                   ? Icons.credit_card
-                  : e.type == Movement.income
+                  : isAdjustment(e.type)
+                  ? Icons.balance
+                  : e.isCredit
                   ? Icons.south_west
                   : Icons.north_east,
             ),
@@ -932,15 +1141,47 @@ class _LedgerScreenState extends State<LedgerScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              '${e.payment.label} · ${e.account.label} · ${e.center.label}',
+              '${isAdjustment(e.type) ? e.type.label : e.payment.label} · ${accountLabel(e.account)}${isAdjustment(e.type) ? '' : ' · ${e.center.label}'}',
             ),
             trailing: Text(
-              '${e.type == Movement.income ? '+' : '−'}${brl(section == 2 && e.payment == Payment.card ? e.invoiceDelta(monthKey(month)).abs() : e.amountBrl)}',
+              '${e.isCredit ? '+' : '−'}${brl(section == 2 && e.payment == Payment.card ? e.invoiceDelta(monthKey(month)).abs() : e.amountBrl)}',
             ),
           ),
         )
         .toList();
   }
+
+  String accountLabel(String id) =>
+      ledger.accounts[id]?.name ?? 'Conta não cadastrada';
+
+  Widget accountChoice(
+    String label,
+    FinanceAccount? selected,
+    List<FinanceAccount> options,
+    ValueChanged<String> update,
+  ) => DropdownButtonFormField<String>(
+    key: ValueKey((label, selected?.id)),
+    initialValue: selected?.id,
+    isExpanded: true,
+    decoration: InputDecoration(labelText: label),
+    items: options
+        .map(
+          (item) => DropdownMenuItem(
+            value: item.id,
+            child: Text(
+              item.archived ? '${item.name} (arquivada)' : item.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        )
+        .toList(),
+    onChanged: saving || options.isEmpty
+        ? null
+        : (value) {
+            if (value != null) update(value);
+          },
+  );
 
   Widget choice<T extends Enum>(
     String label,
@@ -1016,21 +1257,26 @@ class _LedgerScreenState extends State<LedgerScreen> {
             ),
             const SizedBox(height: 10),
             if (type != Movement.settlement) ...[
-              choice(
-                'Pagamento',
-                payment,
-                Payment.values,
-                (p) => setState(() => payment = p),
-              ),
+              if (entryPayments.isNotEmpty)
+                choice(
+                  'Pagamento',
+                  payment,
+                  entryPayments,
+                  (p) => setState(() => payment = p),
+                )
+              else
+                const Text(
+                  'Cadastre ou reative uma conta para concluir o lançamento.',
+                ),
               const SizedBox(height: 10),
             ],
             Row(
               children: [
                 Expanded(
-                  child: choice(
-                    'Conta',
-                    account,
-                    Account.values,
+                  child: accountChoice(
+                    type == Movement.settlement ? 'Pagar com' : 'Conta',
+                    selectedAccount(entryAccounts, account),
+                    entryAccounts,
                     (a) => setState(() => account = a),
                   ),
                 ),
@@ -1112,7 +1358,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         child: SizedBox(
           width: double.infinity,
           child: FilledButton.icon(
-            onPressed: saving ? null : record,
+            onPressed: saving || entryAccounts.isEmpty ? null : record,
             icon: const Icon(Icons.check),
             label: Text(
               saving ? 'Salvando…' : 'Registrar ${type.label.toLowerCase()}',

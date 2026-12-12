@@ -56,7 +56,7 @@ class Vault {
       path,
       password: password,
       singleInstance: false,
-      version: 2,
+      version: 3,
       onConfigure: (db) async {
         final cipher = await db.rawQuery('PRAGMA cipher_version');
         if (cipher.isEmpty ||
@@ -87,18 +87,62 @@ class Vault {
           )
         ''');
         await _createSyncTables(db);
+        await _createAccountTables(db);
       },
       onUpgrade: (db, old, _) async {
         if (old < 2) await _createSyncTables(db);
+        if (old < 3) await _createAccountTables(db);
       },
     );
     return Vault._(database);
   }
 
-  Future<List<Entry>> readEntries() async => (await _db.query(
-    'movements',
-    orderBy: 'date DESC, rowid DESC',
-  )).map(Entry.fromMap).toList();
+  Future<Ledger> readLedger() => _db.transaction((tx) async {
+    final entries = (await tx.query(
+      'movements',
+      orderBy: 'date DESC, rowid DESC',
+    )).map(Entry.fromMap).toList();
+    final changes = await tx.rawQuery('''
+      SELECT current.data FROM account_changes AS current
+      WHERE NOT EXISTS (
+        SELECT 1 FROM account_changes AS newer
+        WHERE newer.account_id = current.account_id
+          AND (newer.revision, newer.id) > (current.revision, current.id)
+      )
+    ''');
+    final accounts = changes.map(_decodeAccountChange);
+    return Ledger(
+      entries,
+      accountChanges: {
+        for (final change in accounts) change.account.id: change,
+      },
+    );
+  });
+
+  Future<void> saveAccount(FinanceAccount account, String? previous) =>
+      _db.transaction((tx) async {
+        final rows = await tx.query(
+          'account_changes',
+          columns: ['data'],
+          where: 'account_id = ?',
+          whereArgs: [account.id],
+          orderBy: 'revision DESC, id DESC',
+          limit: 1,
+        );
+        final latest = rows.isEmpty ? null : _decodeAccountChange(rows.single);
+        if (latest?.id != previous) {
+          throw const FormatException(
+            'A conta mudou. Abra a configuração novamente.',
+          );
+        }
+        final change = AccountChange(
+          randomId(),
+          account,
+          (latest?.revision ?? 0) + 1,
+        );
+        await _insertAccountChange(tx, change);
+        await tx.insert('account_outbox', {'id': change.id});
+      });
 
   Future<int> saveAll(List<Entry> entries, {bool importing = false}) =>
       _db.transaction((tx) async {
@@ -126,7 +170,9 @@ class Vault {
 
   Future<int> pending() async =>
       Sqflite.firstIntValue(
-        await _db.rawQuery('SELECT COUNT(*) FROM outbox'),
+        await _db.rawQuery(
+          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox)',
+        ),
       ) ??
       0;
 
@@ -139,6 +185,43 @@ class Vault {
     await db.execute(
       'CREATE TABLE wire_cache (id TEXT PRIMARY KEY NOT NULL, envelope TEXT NOT NULL)',
     );
+  }
+
+  static Future<void> _createAccountTables(DatabaseExecutor db) async {
+    await db.execute('ALTER TABLE movements ADD COLUMN invoice_account TEXT');
+    await db.execute('''
+      CREATE TABLE account_changes (
+        id TEXT PRIMARY KEY NOT NULL,
+        account_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        data TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX account_revisions ON account_changes(account_id, revision, id)',
+    );
+    await db.execute('''
+      CREATE TABLE account_outbox (
+        id TEXT PRIMARY KEY NOT NULL REFERENCES account_changes(id)
+      )
+    ''');
+  }
+
+  static AccountChange _decodeAccountChange(Map<String, Object?> row) =>
+      AccountChange.fromMap(
+        jsonDecode(row['data'] as String) as Map<String, Object?>,
+      );
+
+  static Future<void> _insertAccountChange(
+    DatabaseExecutor db,
+    AccountChange change,
+  ) async {
+    await db.insert('account_changes', {
+      'id': change.id,
+      'account_id': change.account.id,
+      'revision': change.revision,
+      'data': jsonEncode(change.toMap()),
+    });
   }
 
   Future<String?> recoveryKey() async {
@@ -155,9 +238,21 @@ class Vault {
     await tx.insert('sync_config', {'id': 1, 'secret': key});
   });
 
-  Future<List<Entry>> nextBatch() async => (await _db.rawQuery(
-    'SELECT movements.* FROM movements JOIN outbox USING(id) ORDER BY created_at, movements.id LIMIT 64',
-  )).map(Entry.fromMap).toList();
+  Future<List<LedgerRecord>> nextBatch() => _db.transaction((tx) async {
+    final changes = await tx.rawQuery('''
+      SELECT data FROM account_changes JOIN account_outbox USING(id)
+      ORDER BY account_id, revision, id LIMIT 64
+    ''');
+    if (changes.length == 64) return changes.map(_decodeAccountChange).toList();
+    final entries = await tx.rawQuery(
+      'SELECT movements.* FROM movements JOIN outbox USING(id) ORDER BY created_at, movements.id LIMIT ?',
+      [64 - changes.length],
+    );
+    return [
+      ...changes.map(_decodeAccountChange),
+      ...entries.map(Entry.fromMap),
+    ];
+  });
 
   Future<Envelope?> findEnvelope(String id) async {
     final rows = await _db.query(
@@ -182,27 +277,50 @@ class Vault {
   Future<void> acknowledge(Iterable<String> ids) => _db.transaction((tx) async {
     for (final id in ids) {
       await tx.delete('outbox', where: 'id=?', whereArgs: [id]);
+      await tx.delete('account_outbox', where: 'id=?', whereArgs: [id]);
     }
   });
 
-  Future<void> applyRemote(List<Entry> batch) => _db.transaction((tx) async {
-    for (final entry in batch) {
-      final rows = await tx.query(
-        'movements',
-        where: 'id=?',
-        whereArgs: [entry.id],
-      );
-      if (rows.isEmpty) {
-        await tx.insert('movements', entry.toMap());
-      } else {
-        final existing = Entry.fromMap(rows.single);
-        if (jsonEncode(existing.toMap()) != jsonEncode(entry.toMap())) {
-          throw const FormatException(
-            'Conflito entre lançamentos. Nenhum valor foi sobrescrito.',
+  Future<void> applyRemote(List<LedgerRecord> batch) =>
+      _db.transaction((tx) async {
+        for (final record in batch) {
+          if (record is AccountChange) {
+            final rows = await tx.query(
+              'account_changes',
+              columns: ['data'],
+              where: 'id=?',
+              whereArgs: [record.id],
+            );
+            if (rows.isEmpty) {
+              await _insertAccountChange(tx, record);
+            } else if (jsonEncode(_decodeAccountChange(rows.single).toMap()) !=
+                jsonEncode(record.toMap())) {
+              throw const FormatException('Conflito entre revisões de conta.');
+            }
+            await tx.delete(
+              'account_outbox',
+              where: 'id=?',
+              whereArgs: [record.id],
+            );
+            continue;
+          }
+          final entry = record as Entry;
+          final rows = await tx.query(
+            'movements',
+            where: 'id=?',
+            whereArgs: [entry.id],
           );
+          if (rows.isEmpty) {
+            await tx.insert('movements', entry.toMap());
+          } else {
+            final existing = Entry.fromMap(rows.single);
+            if (jsonEncode(existing.toMap()) != jsonEncode(entry.toMap())) {
+              throw const FormatException(
+                'Conflito entre lançamentos. Nenhum valor foi sobrescrito.',
+              );
+            }
+          }
+          await tx.delete('outbox', where: 'id=?', whereArgs: [entry.id]);
         }
-      }
-      await tx.delete('outbox', where: 'id=?', whereArgs: [entry.id]);
-    }
-  });
+      });
 }

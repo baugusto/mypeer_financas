@@ -9,10 +9,10 @@ import 'ledger.dart';
 const maxImportBytes = 2 * 1024 * 1024;
 const maxImportRows = 3000;
 
-Future<List<Entry>> readCsv(List<int> bytes, Account account) =>
+Future<List<Entry>> readCsv(List<int> bytes, String account) =>
     Isolate.run(() => decodeCsv(bytes, account));
 
-List<Entry> decodeCsv(List<int> bytes, Account account) {
+List<Entry> decodeCsv(List<int> bytes, String account) {
   if (bytes.isEmpty || bytes.length > maxImportBytes || bytes.contains(0)) {
     throw const FormatException(
       'Arquivo CSV vazio, inválido ou maior que 2 MB.',
@@ -55,7 +55,7 @@ List<Entry> decodeCsv(List<int> bytes, Account account) {
       final cents = decimalUnits(debit ? value.substring(1) : value, 2);
       final detail = row[2].toString().trim();
       final signature = jsonEncode([
-        account.name,
+        account,
         date,
         debit ? -cents : cents,
         detail,

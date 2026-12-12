@@ -110,7 +110,7 @@ class SyncClient {
         if (list.length > 64) {
           throw const FormatException('Lote remoto inválido.');
         }
-        final entries = <Entry>[];
+        final records = <LedgerRecord>[];
         for (final element in list) {
           final item = element as Map<String, Object?>;
           final seq = item['seq'] as int;
@@ -118,8 +118,8 @@ class SyncClient {
             throw const FormatException('Histórico remoto fora de ordem.');
           }
           cursor = seq;
-          entries.add(
-            await openEntry(
+          records.add(
+            await openRecord(
               Envelope.fromJson(item['envelope'] as Map<String, Object?>),
               key,
             ),
@@ -129,8 +129,8 @@ class SyncClient {
             (data['has_more'] == true && list.isEmpty)) {
           throw const FormatException('Histórico remoto incompleto.');
         }
-        await vault.applyRemote(entries);
-        received += entries.length;
+        await vault.applyRemote(records);
+        received += records.length;
         if (data['has_more'] != true) break;
       }
 
@@ -139,10 +139,10 @@ class SyncClient {
         final pending = await vault.nextBatch();
         if (pending.isEmpty) break;
         final envelopes = <Envelope>[];
-        for (final entry in pending) {
-          var envelope = await vault.findEnvelope(entry.id);
+        for (final record in pending) {
+          var envelope = await vault.findEnvelope(record.id);
           if (envelope == null) {
-            envelope = await sealEntry(entry, key);
+            envelope = await sealRecord(record, key);
             await vault.rememberEnvelope(envelope);
           }
           envelopes.add(envelope);

@@ -127,11 +127,11 @@ class _SyncPanelState extends State<SyncPanel> {
               if (loading)
                 const LinearProgressIndicator()
               else
-                Text('$pending lançamento(s) na fila local.'),
+                Text('$pending registro(s) na fila local.'),
               const SizedBox(height: 12),
               if (!linked) ...[
                 const Text(
-                  'No primeiro aparelho, gere e guarde uma chave de recuperação. Em outro aparelho, informe a mesma chave.',
+                  'Gere e guarde uma chave de recuperação. Use essa chave e sua passkey apenas para acessar seu próprio cofre em outro aparelho.',
                 ),
                 Align(
                   alignment: Alignment.centerLeft,

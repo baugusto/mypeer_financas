@@ -7,6 +7,27 @@ import 'package:financas/wire.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'revisões de conta chegam cifradas com o mesmo saldo e identificador',
+    () async {
+      final key = parseRecoveryKey(generateRecoveryKey());
+      addTearDown(key.destroy);
+      final account = FinanceAccount(
+        id: randomId(),
+        name: 'Carteira pessoal',
+        kind: AccountKind.cash,
+        openingDay: '2026-12-12',
+        openingCents: 55000,
+        archived: true,
+      );
+      final change = AccountChange(randomId(), account, 2);
+      final envelope = await sealRecord(change, key);
+      final recovered = await openRecord(envelope, key);
+      expect(recovered, isA<AccountChange>());
+      expect(recovered.toMap(), change.toMap());
+    },
+  );
+
   test('OFX legado mantém FITID estável e trata nome como texto', () {
     const document = '''OFXHEADER:100
 <OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS>
@@ -17,19 +38,16 @@ void main() {
 <FITID>transacao-demo-1
 <NAME>Mercado local
 </STMTTRN></BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>''';
-    final first = decodeOfx(utf8.encode(document), Account.itau).single;
+    final first = decodeOfx(utf8.encode(document), 'itau').single;
     expect(first.cashDelta, -7035);
     expect(first.date, '2026-12-22');
-    expect(decodeOfx(utf8.encode(document), Account.itau).single.id, first.id);
+    expect(decodeOfx(utf8.encode(document), 'itau').single.id, first.id);
     expect(
-      () => decodeOfx(
-        utf8.encode(document.replaceFirst('BRL', 'USD')),
-        Account.itau,
-      ),
+      () => decodeOfx(utf8.encode(document.replaceFirst('BRL', 'USD')), 'itau'),
       throwsFormatException,
     );
     expect(
-      () => decodeOfx(utf8.encode('<!DOCTYPE OFX>$document'), Account.itau),
+      () => decodeOfx(utf8.encode('<!DOCTYPE OFX>$document'), 'itau'),
       throwsFormatException,
     );
   });
@@ -46,21 +64,21 @@ void main() {
         date: '2026-12-22',
         type: Movement.expense,
         payment: Payment.pix,
-        account: Account.nubank,
+        account: 'nubank',
         currency: Money.brl,
         center: CostCenter.personal,
         amount: 8732,
         fx: 1000000,
         description: 'Compra ilustrativa',
       );
-      final envelope = await sealEntry(entry, key);
+      final envelope = await sealRecord(entry, key);
       expect(envelope.nonce, hasLength(12));
       expect(
-        (await openEntry(Envelope.fromJson(envelope.toJson()), key)).toMap(),
+        (await openRecord(Envelope.fromJson(envelope.toJson()), key)).toMap(),
         entry.toMap(),
       );
       await expectLater(
-        openEntry(envelope, other),
+        openRecord(envelope, other),
         throwsA(isA<SecretBoxAuthenticationError>()),
       );
       final unrelated = Envelope(
@@ -69,7 +87,7 @@ void main() {
         envelope.ciphertext,
       );
       await expectLater(
-        openEntry(unrelated, key),
+        openRecord(unrelated, key),
         throwsA(isA<SecretBoxAuthenticationError>()),
       );
     },
