@@ -51,7 +51,7 @@ Crie um código inicial aleatório e guarde-o em um local privado até concluir 
 bash server/deploy/srv01.sh --enroll
 ```
 
-No Galaxy, abra **Sincronização**, gere a chave de recuperação, guarde-a separadamente e ative **Cadastrar primeira passkey**. Informe o código inicial e toque em **Sincronizar com passkey**. A primeira sincronização deve finalizar com fila zerada. Após o cadastro, execute a implantação base novamente com as mesmas variáveis de Android para retirar o segredo do serviço.
+No Galaxy, toque no ícone de sincronização. No assistente, crie ou informe a chave de recuperação e avance. Informe o código de ativação, avance e toque em **Criar passkey**. Confirme no gerenciador de passkeys e toque em **Concluir** após a sincronização. A fila local deve chegar a zero. Nas próximas vezes, toque no ícone de sincronização e confirme sua passkey quando solicitado. Após o cadastro, execute a implantação base novamente com as mesmas variáveis de Android para retirar o segredo do serviço.
 
 ### Diagnosticar o cadastro
 
@@ -74,3 +74,5 @@ Esses registros exibem somente etapas e categorias de erro. Preserve a instalaç
 ## Recuperação
 
 A instância atende um titular. Gere um snapshot consistente no `srv01`, transfira a cópia cifrada para o `srv02` e valide a restauração em um volume separado. A recuperação em outro aparelho exige a chave de recuperação e acesso à passkey cadastrada. [Arquitetura e comando de backup](arquitetura.md#serviço-e-recuperação)
+
+No aparelho novo, abra a sincronização e selecione **Já tenho uma chave**. Informe a chave guardada, avance, selecione **Usar passkey existente** e confirme no gerenciador ao tocar em **Sincronizar**.

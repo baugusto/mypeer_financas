@@ -1,5 +1,6 @@
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'ledger.dart';
 
@@ -32,6 +33,7 @@ class AccountSettings extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         Text('Configurações', style: theme.textTheme.headlineSmall),
+        const _AppVersion(),
         const SizedBox(height: 14),
         Row(
           children: [
@@ -148,6 +150,31 @@ class AccountSettings extends StatelessWidget {
       ],
     );
   }
+}
+
+class _AppVersion extends StatefulWidget {
+  const _AppVersion();
+
+  @override
+  State<_AppVersion> createState() => _AppVersionState();
+}
+
+class _AppVersionState extends State<_AppVersion> {
+  late final package = PackageInfo.fromPlatform();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<PackageInfo>(
+    future: package,
+    builder: (context, snapshot) {
+      final info = snapshot.data;
+      if (info == null) return const SizedBox.shrink();
+      final build = info.buildNumber.isEmpty ? '' : ' (${info.buildNumber})';
+      return Text(
+        'Versão ${info.version}$build',
+        style: Theme.of(context).textTheme.bodySmall,
+      );
+    },
+  );
 }
 
 class CenterEditor extends StatefulWidget {

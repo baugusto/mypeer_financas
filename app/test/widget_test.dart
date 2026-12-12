@@ -3,6 +3,7 @@ import 'package:financas/ledger.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
   testWidgets(
@@ -59,6 +60,13 @@ void main() {
     tester,
   ) async {
     await initializeDateFormatting('pt_BR');
+    PackageInfo.setMockInitialValues(
+      appName: 'MyPeer Finanças',
+      packageName: 'br.com.mypeer.financas.preview',
+      version: '2.4.1',
+      buildNumber: '35',
+      buildSignature: '',
+    );
     final changes = <String, AccountChange>{};
     final entries = <Entry>[];
     final centerChanges = <String, CostCenterChange>{};
@@ -100,6 +108,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ajustes'));
     await tester.pumpAndSettle();
+    expect(find.text('Versão 2.4.1 (35)'), findsOneWidget);
     expect(
       find.text('Cadastre a primeira conta para registrar entradas e saídas.'),
       findsOneWidget,

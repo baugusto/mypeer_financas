@@ -43,10 +43,11 @@ class _TestVault implements Vault {
 class _TestSyncClient implements SyncClient {
   final provider = Completer<String>();
   String? enrollToken;
-  int syncCalls = 0;
+  int passkeyCalls = 0, syncCalls = 0;
 
   @override
   Future<String> passkey({String? enrollToken}) {
+    passkeyCalls++;
     this.enrollToken = enrollToken;
     return provider.future;
   }
@@ -121,13 +122,18 @@ void main() {
   );
 
   testWidgets(
-    'retorno da passkey preserva a tela e espera o desbloqueio para sincronizar',
+    'assistente espera o desbloqueio e o próximo toque sincroniza diretamente',
     (tester) async {
       await initializeDateFormatting('pt_BR');
       final attempts = <Completer<bool>>[];
       final vault = _TestVault();
       final client = _TestSyncClient();
       final binding = tester.binding;
+      final view = tester.view;
+      view.devicePixelRatio = 1;
+      view.physicalSize = const Size(360, 780);
+      addTearDown(view.resetPhysicalSize);
+      addTearDown(view.resetDevicePixelRatio);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpWidget(
         FinanceApp(
@@ -145,19 +151,43 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Sincronização'));
       await tester.pumpAndSettle();
-      final recovery = generateRecoveryKey();
       final enrollment = generateRecoveryKey();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Chave de recuperação'),
-        recovery,
+      expect(find.text('Etapa 1 de 3'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Avançar'))
+            .onPressed,
+        isNull,
       );
-      await tester.tap(find.text('Cadastrar primeira passkey'));
+      await tester.tap(find.text('Criar chave de recuperação'));
+      await tester.pumpAndSettle();
+      final recovery = tester
+          .widget<SelectableText>(find.byType(SelectableText))
+          .data;
+      expect(recovery, hasLength(43));
+      await tester.tap(find.text('Guardei a chave fora deste aparelho'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Avançar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Etapa 2 de 3'), findsOneWidget);
+      expect(find.text(recovery!), findsNothing);
+      await tester.tap(find.text('Avançar'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Informe o código de ativação do servidor.'),
+        findsOneWidget,
+      );
+      expect(client.passkeyCalls, 0);
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Código inicial do servidor'),
+        find.widgetWithText(TextField, 'Código de ativação do servidor'),
         enrollment,
       );
-      await tester.tap(find.text('Sincronizar com passkey'));
+      await tester.tap(find.text('Avançar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Etapa 3 de 3'), findsOneWidget);
+      expect(client.passkeyCalls, 0);
+      await tester.tap(find.text('Criar passkey'));
       await tester.pump();
       expect(client.enrollToken, enrollment);
 
@@ -194,6 +224,50 @@ void main() {
       expect(vault.recoveredKey, recovery);
       expect(find.text('Sincronizado.'), findsOneWidget);
       expect(find.text('0 registro(s) na fila local.'), findsOneWidget);
+      await tester.tap(find.text('Concluir'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Sincronização'));
+      await tester.pumpAndSettle();
+      expect(client.passkeyCalls, 2);
+      expect(client.syncCalls, 2);
+      expect(client.enrollToken, isNull);
+      expect(find.text('Etapa 1 de 3'), findsNothing);
+      expect(find.text('Sincronizado.'), findsOneWidget);
     },
   );
+
+  testWidgets('vincula outro aparelho com a chave e a passkey já guardadas', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final vault = _TestVault();
+    final client = _TestSyncClient()..provider.complete('test-session');
+    await tester.pumpWidget(
+      FinanceApp(
+        authenticate: () async => true,
+        openVault: () async => vault,
+        createSyncClient: () => client,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Sincronização'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Já tenho uma chave'));
+    await tester.pumpAndSettle();
+    final key = generateRecoveryKey();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Chave de recuperação'),
+      key,
+    );
+    await tester.tap(find.text('Avançar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Usar passkey existente'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Sincronizar'));
+    await tester.pumpAndSettle();
+    expect(client.passkeyCalls, 1);
+    expect(client.enrollToken, isNull);
+    expect(vault.recoveredKey, key);
+    expect(find.text('Sincronizado.'), findsOneWidget);
+  });
 }

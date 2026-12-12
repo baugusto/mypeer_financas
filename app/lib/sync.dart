@@ -56,7 +56,7 @@ class SyncClient {
     }
     if (response.statusCode != 200) {
       final message = switch (data['error']) {
-        'already_enrolled' => 'Já existe uma passkey neste servidor. Desative o cadastro inicial e use a passkey existente.',
+        'already_enrolled' => 'Já existe uma passkey neste servidor. Volte à etapa de ativação e selecione Usar passkey existente.',
         'not_enrolled' =>
           'Cadastre a primeira passkey com o código inicial do servidor.',
         'challenge_expired' || 'restart_ceremony' =>
