@@ -1,0 +1,5 @@
+*
+!main.go
+!Dockerfile
+!go.mod
+!go.sum

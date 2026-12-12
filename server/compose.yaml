@@ -1,0 +1,15 @@
+services:
+  sync:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9087:8080"
+    environment:
+      FIN_DB: /data/relay.db
+    volumes:
+      - sync_private:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  sync_private:
