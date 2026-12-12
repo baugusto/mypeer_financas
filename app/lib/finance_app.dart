@@ -12,6 +12,7 @@ import 'import_pdf.dart';
 import 'import_xlsx.dart';
 import 'ledger.dart';
 import 'storage.dart';
+import 'sync.dart';
 import 'sync_panel.dart';
 
 const lime = Color(0xFFDDF548);
@@ -64,10 +65,16 @@ ThemeData financeTheme(Brightness brightness) {
 }
 
 class FinanceApp extends StatefulWidget {
-  const FinanceApp({super.key, this.authenticate, this.openVault});
+  const FinanceApp({
+    super.key,
+    this.authenticate,
+    this.openVault,
+    this.createSyncClient,
+  });
 
   final Future<bool> Function()? authenticate;
   final Future<Vault> Function()? openVault;
+  final SyncClient Function()? createSyncClient;
 
   @override
   State<FinanceApp> createState() => _FinanceAppState();
@@ -106,8 +113,13 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> unlock() async {
-    if (opening || !foreground || systemFlow || !locked) return;
+  Future<void> unlock({bool duringSystemFlow = false}) async {
+    if (opening ||
+        !foreground ||
+        (systemFlow && !duringSystemFlow) ||
+        !locked) {
+      return;
+    }
     final generation = lockGeneration;
     setState(() {
       opening = true;
@@ -175,9 +187,22 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     }
   }
 
-  void setSystemFlow(bool active) {
+  void setSystemFlow(bool active, {bool unlockOnReturn = true}) {
     systemFlow = active;
-    if (!active) requestUnlock();
+    if (!active && unlockOnReturn) requestUnlock();
+  }
+
+  Future<void> resumeSync(Vault expectedVault) async {
+    final generation = lockGeneration;
+    if (await readyToShow(generation) && identical(vault, expectedVault)) {
+      if (locked) await unlock(duringSystemFlow: true);
+      if (mounted && foreground && !locked && identical(vault, expectedVault)) {
+        return;
+      }
+    }
+    throw const FormatException(
+      'Desbloqueie o cofre e toque em Sincronizar com passkey novamente.',
+    );
   }
 
   @override
@@ -292,8 +317,13 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
               return await showDialog<bool>(
                     context: pageContext,
                     barrierDismissible: false,
-                    builder: (_) =>
-                        SyncPanel(vault: opened, onSystemFlow: setSystemFlow),
+                    builder: (_) => SyncPanel(
+                      vault: opened,
+                      onSystemFlow: (active) =>
+                          setSystemFlow(active, unlockOnReturn: false),
+                      onResume: () => resumeSync(opened),
+                      client: widget.createSyncClient?.call(),
+                    ),
                   ) ??
                   true;
             },

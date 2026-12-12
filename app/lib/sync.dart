@@ -33,11 +33,6 @@ class SyncClient {
     }
     if (body != null) request.write(jsonEncode(body));
     final response = await request.close().timeout(const Duration(seconds: 25));
-    if (response.statusCode != 200) {
-      throw const FormatException(
-        'O serviço não aceitou a solicitação. Confira o acesso e tente novamente.',
-      );
-    }
     final bytes = <int>[];
     await for (final chunk in response.timeout(const Duration(seconds: 15))) {
       if (bytes.length + chunk.length > 512 * 1024) {
@@ -45,7 +40,36 @@ class SyncClient {
       }
       bytes.addAll(chunk);
     }
-    return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+    final Map<String, Object?> data;
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is! Map<String, Object?>) {
+        throw const FormatException(
+          'Resposta do servidor em formato inesperado.',
+        );
+      }
+      data = decoded;
+    } on FormatException {
+      throw FormatException(
+        'O servidor retornou uma resposta inválida (HTTP ${response.statusCode}).',
+      );
+    }
+    if (response.statusCode != 200) {
+      final message = switch (data['error']) {
+        'already_enrolled' => 'Já existe uma passkey neste servidor. Desative o cadastro inicial e use a passkey existente.',
+        'not_enrolled' =>
+          'Cadastre a primeira passkey com o código inicial do servidor.',
+        'challenge_expired' || 'restart_ceremony' =>
+          'O pedido de autenticação expirou. Inicie a sincronização novamente.',
+        'verification_failed' || 'invalid_response' => 'O servidor recebeu a resposta do gerenciador e recusou a verificação da passkey.',
+        'unauthorized' when path.startsWith('/v1/passkeys/enroll/') =>
+          'O código inicial foi recusado. Confira o código do servidor.',
+        'unauthorized' => 'A sessão de sincronização expirou. Autentique-se com a passkey novamente.',
+        _ => 'O servidor recusou a solicitação (HTTP ${response.statusCode}).',
+      };
+      throw FormatException(message);
+    }
+    return data;
   }
 
   Future<String> passkey({String? enrollToken}) async {

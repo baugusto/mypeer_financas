@@ -1,13 +1,22 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:passkeys/exceptions.dart' as passkeys;
 
 import 'storage.dart';
 import 'sync.dart';
 import 'wire.dart';
 
 class SyncPanel extends StatefulWidget {
-  const SyncPanel({super.key, required this.vault, required this.onSystemFlow});
+  const SyncPanel({
+    super.key,
+    required this.vault,
+    required this.onSystemFlow,
+    required this.onResume,
+    this.client,
+  });
   final Vault vault;
   final ValueChanged<bool> onSystemFlow;
+  final Future<void> Function() onResume;
+  final SyncClient? client;
 
   @override
   State<SyncPanel> createState() => _SyncPanelState();
@@ -16,7 +25,7 @@ class SyncPanel extends StatefulWidget {
 class _SyncPanelState extends State<SyncPanel> {
   final code = TextEditingController();
   final activation = TextEditingController();
-  final client = SyncClient();
+  late final client = widget.client ?? SyncClient();
   bool loading = true,
       working = false,
       linked = false,
@@ -35,9 +44,10 @@ class _SyncPanelState extends State<SyncPanel> {
   }
 
   Future<void> load() async {
+    final vault = widget.vault;
     try {
-      final key = await widget.vault.recoveryKey();
-      final count = await widget.vault.pending();
+      final key = await vault.recoveryKey();
+      final count = await vault.pending();
       if (mounted) {
         setState(() {
           if (key != null) code.text = key;
@@ -62,6 +72,8 @@ class _SyncPanelState extends State<SyncPanel> {
 
   Future<void> run() async {
     if (working || (generated && !documented)) return;
+    final setSystemFlow = widget.onSystemFlow;
+    final resume = widget.onResume;
     final value = code.text.trim();
     try {
       parseRecoveryKey(value).destroy();
@@ -78,24 +90,53 @@ class _SyncPanelState extends State<SyncPanel> {
     }
     setState(() {
       working = true;
-      status = null;
+      status = 'Confirme a passkey no seu gerenciador.';
     });
     try {
       String session;
-      widget.onSystemFlow(true);
+      setSystemFlow(true);
       try {
         session = await client.passkey(enrollToken: token);
+        if (!mounted) return;
+        activation.clear();
+        setState(() {
+          enrolling = false;
+          status = 'Passkey confirmada. Desbloqueie o cofre para continuar.';
+        });
       } finally {
-        widget.onSystemFlow(false);
+        try {
+          if (mounted) await resume();
+        } finally {
+          setSystemFlow(false);
+        }
       }
       if (!mounted) return;
-      activation.clear();
-      setState(() => enrolling = false);
+      setState(() => status = 'Sincronizando registros…');
       changed = true;
       await client.sync(widget.vault, session, value);
       if (mounted) setState(() => status = 'Sincronizado.');
     } on FormatException catch (error) {
       if (mounted) setState(() => status = error.message);
+    } on passkeys.AuthenticatorException catch (error) {
+      if (mounted) {
+        setState(() {
+          status = switch (error) {
+            passkeys.PasskeyAuthCancelledException() => 'O gerenciador de passkeys encerrou a autenticação. Tente novamente.',
+            passkeys.DomainNotAssociatedException() =>
+              'O gerenciador recusou a associação entre o app e o domínio.',
+            passkeys.NoCredentialsAvailableException() =>
+              'Nenhuma passkey deste servidor está disponível no gerenciador.',
+            passkeys.NoCreateOptionException() =>
+              'Nenhum gerenciador disponível para criar a passkey.',
+            passkeys.MissingGoogleSignInException() ||
+            passkeys.SyncAccountNotAvailableException() =>
+              'O gerenciador do Google não conseguiu usar a conta selecionada.',
+            passkeys.TimeoutException() =>
+              'O tempo para confirmar a passkey terminou. Tente novamente.',
+            _ => 'O gerenciador não concluiu a operação com a passkey.',
+          };
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(
@@ -114,7 +155,24 @@ class _SyncPanelState extends State<SyncPanel> {
   Widget build(BuildContext context) => PopScope(
     canPop: !working,
     child: AlertDialog(
-      title: const Text('Sincronização'),
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Sincronização'),
+          if (status != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  status!,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ),
+        ],
+      ),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -198,11 +256,6 @@ class _SyncPanelState extends State<SyncPanel> {
                     ),
                   ),
               ],
-              if (status != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(status!),
-                ),
             ],
           ),
         ),

@@ -212,6 +212,9 @@ func (s *relay) begin(enroll bool) http.HandlerFunc {
 		}
 		s.challenges[token] = ceremony{Data: *data, Enroll: enroll, Until: now.Add(2 * time.Minute)}
 		s.mu.Unlock()
+		if enroll {
+			log.Print("passkey enrollment: challenge issued")
+		}
 		reply(w, 200, map[string]any{"request_id": token, "options": options})
 	}
 }
@@ -221,6 +224,9 @@ func (s *relay) finish(enroll bool) http.HandlerFunc {
 		if enroll && !s.canEnroll(r) {
 			problem(w, 401, "unauthorized")
 			return
+		}
+		if enroll {
+			log.Print("passkey enrollment: verification received")
 		}
 		var body struct {
 			ID       string          `json:"request_id"`
@@ -234,6 +240,9 @@ func (s *relay) finish(enroll bool) http.HandlerFunc {
 		delete(s.challenges, body.ID)
 		s.mu.Unlock()
 		if !ok || c.Enroll != enroll || !time.Now().Before(c.Until) {
+			if enroll {
+				log.Print("passkey enrollment: challenge unavailable")
+			}
 			problem(w, 401, "challenge_expired")
 			return
 		}
@@ -250,11 +259,18 @@ func (s *relay) finish(enroll bool) http.HandlerFunc {
 			}
 			message, err := protocol.ParseCredentialCreationResponseBytes(body.Response)
 			if err != nil {
+				log.Print("passkey enrollment: malformed credential")
 				problem(w, 400, "invalid_response")
 				return
 			}
 			credential, err = s.auth.CreateCredential(u, c.Data, message)
 			if err != nil {
+				var verificationError *protocol.Error
+				if errors.As(err, &verificationError) {
+					log.Printf("passkey enrollment: verification rejected (%s)", verificationError.Type)
+				} else {
+					log.Print("passkey enrollment: verification rejected")
+				}
 				problem(w, 401, "verification_failed")
 				return
 			}
@@ -295,6 +311,9 @@ func (s *relay) finish(enroll bool) http.HandlerFunc {
 		if count, countErr := result.RowsAffected(); countErr != nil || count != 1 {
 			problem(w, 409, "restart_ceremony")
 			return
+		}
+		if enroll {
+			log.Print("passkey enrollment: credential saved")
 		}
 		token := s.newSession()
 		if token == "" {

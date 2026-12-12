@@ -53,6 +53,24 @@ bash server/deploy/srv01.sh --enroll
 
 No Galaxy, abra **Sincronização**, gere a chave de recuperação, guarde-a separadamente e ative **Cadastrar primeira passkey**. Informe o código inicial e toque em **Sincronizar com passkey**. A primeira sincronização deve finalizar com fila zerada. Após o cadastro, execute a implantação base novamente com as mesmas variáveis de Android para retirar o segredo do serviço.
 
+### Diagnosticar o cadastro
+
+Após uma tentativa de cadastro no celular, consulte as etapas registradas no serviço.
+
+```sh
+docker service logs --since 5m mypeer-fin_sync 2>&1 | grep 'passkey enrollment:'
+```
+
+| Última etapa | Resultado |
+| --- | --- |
+| `challenge issued` | O serviço gerou o desafio e aguarda a confirmação do app. |
+| `verification received` | O serviço recebeu a confirmação e iniciou a validação. |
+| `challenge unavailable` | O desafio expirou ou o serviço reiniciou durante a tentativa. |
+| `malformed credential` ou `verification rejected` | A resposta chegou e falhou na validação. |
+| `credential saved` | O cadastro terminou. Uma próxima tentativa deve usar a passkey cadastrada. |
+
+Esses registros exibem somente etapas e categorias de erro. Preserve a instalação que contém o cofre até validar a sincronização e a recuperação.
+
 ## Recuperação
 
 A instância atende um titular. Gere um snapshot consistente no `srv01`, transfira a cópia cifrada para o `srv02` e valide a restauração em um volume separado. A recuperação em outro aparelho exige a chave de recuperação e acesso à passkey cadastrada. [Arquitetura e comando de backup](arquitetura.md#serviço-e-recuperação)
