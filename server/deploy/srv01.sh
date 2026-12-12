@@ -6,6 +6,30 @@ fail() {
   exit 1
 }
 
+android_links_ready() {
+  [[ -n "${FIN_ANDROID_CERT_HASH:-}" ]] || return 0
+  curl --silent --fail --max-time 4 https://fin.mypeer.com.br/.well-known/assetlinks.json |
+    python3 -c '
+import base64
+import json
+import sys
+
+try:
+    statements = json.load(sys.stdin)
+    fingerprint = base64.urlsafe_b64decode(sys.argv[2] + "=").hex(":").upper()
+    for statement in statements:
+        target = statement["target"]
+        if (target["namespace"] == "android_app"
+                and target["package_name"] == sys.argv[1]
+                and fingerprint in target["sha256_cert_fingerprints"]
+                and "delegate_permission/common.get_login_creds" in statement["relation"]):
+            sys.exit(0)
+except (KeyError, TypeError, ValueError):
+    pass
+sys.exit(1)
+' "${FIN_ANDROID_PACKAGE_NAME:-br.com.mypeer.financas}" "$FIN_ANDROID_CERT_HASH"
+}
+
 case "${1:-}" in
   "") ;;
   --enroll) ;;
@@ -55,15 +79,15 @@ if [[ "${1:-}" == --enroll ]]; then
 fi
 docker stack config "${files[@]}" >/dev/null
 docker build --tag "$FIN_SYNC_IMAGE" server
-docker stack deploy --resolve-image never "${files[@]}" mypeer-fin
+docker stack deploy --detach=false --resolve-image never "${files[@]}" mypeer-fin
 
 for _ in {1..18}; do
   if health=$(curl --silent --fail --max-time 4 https://fin.mypeer.com.br/healthz) &&
-    [[ "$health" == '{"status":"ok"}' ]]; then
+    [[ "$health" == '{"status":"ok"}' ]] && android_links_ready; then
     printf 'MyPeer Finanças disponível em https://fin.mypeer.com.br/healthz\n'
     exit 0
   fi
   sleep 3
 done
 docker stack services mypeer-fin
-fail 'A stack foi enviada ao Swarm. O health check público ainda não respondeu com o estado esperado.'
+fail 'A stack foi enviada ao Swarm. O endpoint de saúde ou a associação Android ainda não corresponde ao esperado.'
