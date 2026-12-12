@@ -1,0 +1,17 @@
+version: "3.8"
+
+services:
+  sync:
+    environment:
+      FIN_ENROLL_TOKEN_FILE: /run/secrets/fin_enroll_token
+    secrets:
+      - source: enrollment_token
+        target: fin_enroll_token
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+
+secrets:
+  enrollment_token:
+    external: true
+    name: ${FIN_ENROLL_SECRET_NAME:-mypeer-fin-enroll}

@@ -34,11 +34,14 @@ Nesta versão a sincronização é iniciada pelo usuário e cobre lançamentos i
 
 O serviço Go usa SQLite em volume local e aceita somente envelopes sob sessão WebAuthn. A imagem roda sem root. O Compose serve para teste local, com a porta limitada a loopback. Em `srv01`, conectar ao Traefik com TLS e sem publicar a porta do contêiner diretamente. Definir a associação dos apps apenas com as identidades de assinatura verificadas.
 
+A stack de Swarm, a checagem do endpoint e a ativação inicial estão no [guia de implantação do srv01](implantacao-srv01.md).
+
 | Variável | Uso |
 |---|---|
 | `FIN_DB` | Caminho absoluto do SQLite, por padrão `/data/relay.db`. |
 | `FIN_ENROLL_TOKEN_FILE` | Arquivo montado como segredo. Deve conter 32 bytes aleatórios codificados em base64url sem preenchimento. Necessário apenas para cadastrar a primeira passkey. |
 | `FIN_ANDROID_CERT_HASH` | SHA-256 do certificado de assinatura Android em base64url sem preenchimento. Valida a origem WebAuthn Android e habilita `/.well-known/assetlinks.json`. |
+| `FIN_ANDROID_PACKAGE_NAME` | Pacote associado a esse certificado. Aceita `br.com.mypeer.financas` por padrão, ou `br.com.mypeer.financas.preview` para o APK de teste já instalado. |
 | `FIN_APPLE_TEAM_ID` | Team ID Apple autorizado a assinar `br.com.mypeer.financas`. Habilita `/.well-known/apple-app-site-association`. |
 
 O binário aceita `backup /caminho/absoluto/novo.db` e gera um snapshot consistente. O conteúdo dos lançamentos permanece cifrado. O snapshot contém metadados de autenticação, por isso a cópia para `srv02` deve usar criptografia adicional no transporte e no armazenamento. Promover `srv02` somente com `srv01` fora da escrita e o snapshot restaurado em volume próprio. O failover e a retenção ainda precisam ser configurados nos servidores. Dados que só existirem no aparelho ou que chegaram depois do snapshot restaurado precisam de reconciliação.

@@ -25,6 +25,26 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: docker build -t mypeer-fin-sync:ci .
+      - name: Validar stack de sincronização no Swarm
+        env:
+          FIN_SYNC_IMAGE: mypeer-fin-sync:ci
+        run: |
+          set -euo pipefail
+          swarm_ip=$(ip -4 route get 1.1.1.1 | awk '{for (i=1; i<NF; i++) if ($i=="src") print $(i+1)}')
+          docker swarm init --advertise-addr "$swarm_ip"
+          docker network create --driver overlay network_swarm_public
+          export FIN_SWARM_NODE="$(docker node inspect self --format '{{.Description.Hostname}}')"
+          docker stack config -c deploy/swarm.yaml -c deploy/enrollment.yaml >/dev/null
+          docker stack deploy --resolve-image never -c deploy/swarm.yaml mypeer-fin
+          for attempt in {1..20}; do
+            container=$(docker ps --filter label=com.docker.swarm.service.name=mypeer-fin_sync --format '{{.ID}}' | head -1)
+            if [[ -n "$container" ]] && health=$(docker run --rm --network "container:$container" --entrypoint busybox golang:1.27.5-alpine wget -qO- http://127.0.0.1:8080/healthz) && [[ "$health" == '{"status":"ok"}' ]]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker service ps --no-trunc mypeer-fin_sync
+          exit 1
 
   android:
     runs-on: ubuntu-latest

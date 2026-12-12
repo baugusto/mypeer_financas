@@ -1,0 +1,58 @@
+# Sincronização no srv01
+
+O `srv01` roda uma réplica do serviço de sincronização no Swarm. O Traefik atende `fin.mypeer.com.br` com TLS e encaminha para a porta interna 8080. O SQLite fica no volume `mypeer-fin_sync_private`, no `srv01`.
+
+## Publicar o serviço
+
+Use o terminal do MacBook com o acesso SSH existente.
+
+```sh
+ssh baugusto@srv01
+```
+
+No servidor, use um checkout dedicado e execute o deploy a partir da raiz.
+
+```sh
+fin_deploy_dir="$HOME/mypeer-financas-deploy"
+if [ ! -d "$fin_deploy_dir/.git" ]; then
+  git clone https://github.com/baugusto/mypeer_financas.git "$fin_deploy_dir"
+fi
+cd "$fin_deploy_dir" &&
+  git fetch https://github.com/baugusto/mypeer_financas.git main &&
+  git merge --ff-only FETCH_HEAD &&
+  bash server/deploy/srv01.sh
+```
+
+O script verifica o manager, a rede overlay e as regras do Traefik para o domínio. Ele cria uma imagem marcada com o commit e publica a stack `mypeer-fin`. Por padrão, usa a rede `network_swarm_public`, o entrypoint `websecure` e o resolver `letsencryptresolver`. Se os nomes estiverem diferentes na configuração atual do Traefik, informe `FIN_TRAEFIK_NETWORK`, `FIN_TRAEFIK_ENTRYPOINT` e `FIN_TRAEFIK_CERTRESOLVER` ao executar o script.
+
+O ponto de verificação público deve responder `{"status":"ok"}`.
+
+```sh
+curl -fsS https://fin.mypeer.com.br/healthz
+```
+
+Se o serviço estiver em execução e o HTTPS falhar, confira o encaminhamento do gateway, o certificado e a rota no Traefik.
+
+```sh
+docker stack services mypeer-fin
+docker service ps mypeer-fin_sync
+docker service logs --tail 30 mypeer-fin_sync
+```
+
+## Associar o Android e ativar a primeira passkey
+
+Identifique o pacote e o SHA-256 do certificado do **APK instalado no Galaxy** antes de mudar de versão. O pacote de distribuição é `br.com.mypeer.financas`. O **MyPeer Finanças Teste** usa `br.com.mypeer.financas.preview`. Se o cofre já está na prévia, use a identidade dessa instalação e preserve o aplicativo até validar uma restauração.
+
+Configure `FIN_ANDROID_PACKAGE_NAME` e `FIN_ANDROID_CERT_HASH`. O hash esperado são os 32 bytes do SHA-256 codificados em Base64URL sem preenchimento. Use o certificado que assina o APK, disponível em `apksigner verify --print-certs`. Depois do deploy, valide o pacote e a impressão digital em `/.well-known/assetlinks.json`.
+
+Crie um código inicial aleatório e guarde-o em um local privado até concluir o cadastro. O arquivo deve conter 32 bytes aleatórios codificados em Base64URL sem preenchimento. Cadastre o arquivo como segredo `mypeer-fin-enroll` no Swarm. Em seguida, com as variáveis de identidade do APK configuradas, execute.
+
+```sh
+bash server/deploy/srv01.sh --enroll
+```
+
+No Galaxy, abra **Sincronização**, gere a chave de recuperação, guarde-a separadamente e ative **Cadastrar primeira passkey**. Informe o código inicial e toque em **Sincronizar com passkey**. A primeira sincronização deve finalizar com fila zerada. Após o cadastro, execute a implantação base novamente com as mesmas variáveis de Android para retirar o segredo do serviço.
+
+## Recuperação
+
+A instância atende um titular. Gere um snapshot consistente no `srv01`, transfira a cópia cifrada para o `srv02` e valide a restauração em um volume separado. A recuperação em outro aparelho exige a chave de recuperação e acesso à passkey cadastrada. [Arquitetura e comando de backup](arquitetura.md#serviço-e-recuperação)

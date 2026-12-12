@@ -15,6 +15,30 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
+func TestAndroidAssetLinks(t *testing.T) {
+	for _, packageName := range []string{"br.com.mypeer.financas", "br.com.mypeer.financas.preview"} {
+		t.Run(packageName, func(t *testing.T) {
+			fingerprint := strings.Repeat("00:", 31) + "FF"
+			s := &relay{androidFingerprint: fingerprint, androidPackage: packageName}
+			w := httptest.NewRecorder()
+			s.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/assetlinks.json", nil))
+			var links []struct {
+				Target struct {
+					Package      string   `json:"package_name"`
+					Fingerprints []string `json:"sha256_cert_fingerprints"`
+				} `json:"target"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &links); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || len(links) != 1 || links[0].Target.Package != packageName ||
+				len(links[0].Target.Fingerprints) != 1 || links[0].Target.Fingerprints[0] != fingerprint {
+				t.Fatalf("unexpected Android association: status=%d body=%s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestRelay(t *testing.T) {
 	db, err := store(filepath.Join(t.TempDir(), "relay.db"))
 	if err != nil {

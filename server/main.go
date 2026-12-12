@@ -56,6 +56,7 @@ type relay struct {
 	challenges         map[string]ceremony
 	sessions           map[[32]byte]time.Time
 	androidFingerprint string
+	androidPackage     string
 	appleAppID         string
 }
 
@@ -133,7 +134,7 @@ func (s *relay) routes() http.Handler {
 		mux.HandleFunc("GET /.well-known/assetlinks.json", func(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, []any{map[string]any{
 				"relation": []string{"delegate_permission/common.get_login_creds"},
-				"target": map[string]any{"namespace": "android_app", "package_name": "br.com.mypeer.financas",
+				"target": map[string]any{"namespace": "android_app", "package_name": s.androidPackage,
 					"sha256_cert_fingerprints": []string{s.androidFingerprint}},
 			}})
 		})
@@ -507,6 +508,14 @@ func run() error {
 		AuthenticatorSelection: protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired},
 	}
 	var androidFingerprint, appleAppID string
+	androidPackage := os.Getenv("FIN_ANDROID_PACKAGE_NAME")
+	switch androidPackage {
+	case "":
+		androidPackage = "br.com.mypeer.financas"
+	case "br.com.mypeer.financas", "br.com.mypeer.financas.preview":
+	default:
+		return errors.New("invalid Android package name")
+	}
 	if hash := os.Getenv("FIN_ANDROID_CERT_HASH"); hash != "" {
 		decoded, err := base64.RawURLEncoding.DecodeString(hash)
 		if err != nil || len(decoded) != 32 {
@@ -531,7 +540,7 @@ func run() error {
 	}
 	s := &relay{db: db, auth: wa, enrollment: enrollment,
 		challenges: make(map[string]ceremony), sessions: make(map[[32]byte]time.Time),
-		androidFingerprint: androidFingerprint, appleAppID: appleAppID}
+		androidFingerprint: androidFingerprint, androidPackage: androidPackage, appleAppID: appleAppID}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	server := &http.Server{Addr: ":8080", Handler: s.routes(),

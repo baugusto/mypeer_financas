@@ -1,0 +1,43 @@
+version: "3.8"
+
+services:
+  sync:
+    image: ${FIN_SYNC_IMAGE:?Configure a imagem do serviço}
+    environment:
+      FIN_DB: /data/relay.db
+      FIN_ANDROID_CERT_HASH: ${FIN_ANDROID_CERT_HASH:-}
+      FIN_ANDROID_PACKAGE_NAME: ${FIN_ANDROID_PACKAGE_NAME:-br.com.mypeer.financas}
+      FIN_APPLE_TEAM_ID: ${FIN_APPLE_TEAM_ID:-}
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - sync_private:/data
+    networks:
+      - traefik_public
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ${FIN_SWARM_NODE:-srv01}
+      update_config:
+        order: stop-first
+        failure_action: rollback
+      rollback_config:
+        order: stop-first
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.mypeer-fin-sync.rule: "Host(`fin.mypeer.com.br`)"
+        traefik.http.routers.mypeer-fin-sync.entrypoints: ${FIN_TRAEFIK_ENTRYPOINT:-websecure}
+        traefik.http.routers.mypeer-fin-sync.tls: "true"
+        traefik.http.routers.mypeer-fin-sync.tls.certresolver: ${FIN_TRAEFIK_CERTRESOLVER:-letsencryptresolver}
+        traefik.http.routers.mypeer-fin-sync.service: mypeer-fin-sync
+        traefik.http.services.mypeer-fin-sync.loadbalancer.server.port: "8080"
+        traefik.http.services.mypeer-fin-sync.loadbalancer.healthcheck.path: /healthz
+
+networks:
+  traefik_public:
+    external: true
+    name: ${FIN_TRAEFIK_NETWORK:-network_swarm_public}
+
+volumes:
+  sync_private:
