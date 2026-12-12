@@ -3,6 +3,7 @@ name: Verificação
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -73,3 +74,62 @@ jobs:
           channel: stable
       - run: flutter pub get --enforce-lockfile
       - run: flutter build ios --debug --simulator --no-pub
+
+  android-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      BOT: "true"
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - name: Compilar e verificar a assinatura permanente
+        env:
+          FIN_ANDROID_KEYSTORE_BASE64: ${{ secrets.FIN_ANDROID_KEYSTORE_BASE64 }}
+          FIN_ANDROID_STORE_PASSWORD: ${{ secrets.FIN_ANDROID_STORE_PASSWORD }}
+          FIN_ANDROID_KEY_ALIAS: ${{ secrets.FIN_ANDROID_KEY_ALIAS }}
+          FIN_ANDROID_KEY_PASSWORD: ${{ secrets.FIN_ANDROID_KEY_PASSWORD }}
+          FIN_ANDROID_CERT_SHA256: ${{ vars.FIN_ANDROID_CERT_SHA256 }}
+        run: |
+          set -eu
+          : "${FIN_ANDROID_KEYSTORE_BASE64:?Configure a keystore de distribuição.}"
+          : "${FIN_ANDROID_STORE_PASSWORD:?Configure a senha da keystore.}"
+          : "${FIN_ANDROID_KEY_ALIAS:?Configure o alias da chave.}"
+          : "${FIN_ANDROID_KEY_PASSWORD:?Configure a senha da chave.}"
+          expected="$(printf '%s' "$FIN_ANDROID_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'Configure FIN_ANDROID_CERT_SHA256 com o SHA-256 do certificado.' >&2
+            exit 1
+          fi
+          umask 077
+          FIN_ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/fin-signing.XXXXXX")"
+          export FIN_ANDROID_KEYSTORE_PATH
+          trap 'rm -f "$FIN_ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$FIN_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$FIN_ANDROID_KEYSTORE_PATH"
+          unset FIN_ANDROID_KEYSTORE_BASE64
+          flutter build apk --release --no-pub
+          linux_signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -n "$linux_signer"
+          signing_details="$("$linux_signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk)"
+          actual="$(printf '%s\n' "$signing_details" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'O certificado do APK difere do certificado configurado.' >&2
+            exit 1
+          fi
+      - name: Disponibilizar APK assinado
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: mypeer-financas-android-release
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14

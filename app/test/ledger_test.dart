@@ -5,6 +5,45 @@ import 'package:financas/ledger.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'variação usa o mês anterior como base, inclusive para saldo negativo',
+    () {
+      expect(monthlyVariation(125, 100), 0.25);
+      expect(monthlyVariation(75, 100), -0.25);
+      expect(monthlyVariation(-75, -100), 0.25);
+      expect(monthlyVariation(0, 0), 0);
+      expect(monthlyVariation(100, 0), isNull);
+    },
+  );
+
+  test(
+    'valor excedente pago em um cartão não reduz o saldo de outra fatura',
+    () {
+      const month = '2026-12';
+      Entry cardEntry(String account, Movement type, int cents) => Entry(
+        id: randomId(),
+        date: '$month-12',
+        type: type,
+        payment: type == Movement.expense ? Payment.card : Payment.pix,
+        account: account,
+        currency: Money.brl,
+        center: CostCenter.personal,
+        amount: cents,
+        fx: 1000000,
+        description: '',
+        invoice: month,
+      );
+      final total = Ledger([
+        cardEntry('itau', Movement.expense, 100),
+        cardEntry('itau', Movement.settlement, 200),
+        cardEntry('nubank', Movement.expense, 300),
+      ]).allInvoices(['itau', 'nubank'], month);
+      expect(total.charges, 400);
+      expect(total.paid, 200);
+      expect(total.outstanding, 300);
+    },
+  );
+
   test('parcelamento conserva centavos e pagamento reduz apenas o caixa', () {
     final purchase = Entry(
       id: randomId(),

@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 
 enum Movement { income, expense, settlement, adjustmentIn, adjustmentOut }
 
-enum Payment { pix, card, voucher, balance }
+enum Payment { pix, card, debit, voucher, balance }
 
 enum Money { brl, eur, usd }
 
@@ -14,6 +14,8 @@ enum AccountKind {
   cash,
   investment,
   card,
+  debitCard,
+  piggyBank,
   bankAndCard,
   other,
 }
@@ -24,7 +26,18 @@ extension AccountCapabilities on AccountKind {
       this == AccountKind.card || this == AccountKind.bankAndCard;
 }
 
-enum CostCenter { personal, business }
+const newAccountKinds = [
+  AccountKind.checking,
+  AccountKind.investment,
+  AccountKind.card,
+  AccountKind.debitCard,
+  AccountKind.piggyBank,
+  AccountKind.other,
+];
+
+extension CashPayment on Payment {
+  bool get isCashMovement => this == Payment.pix || this == Payment.debit;
+}
 
 extension Labels on Enum {
   String get label => switch (this) {
@@ -34,6 +47,7 @@ extension Labels on Enum {
     Movement.adjustmentIn || Movement.adjustmentOut => 'Ajuste de saldo',
     Payment.pix => 'Pix',
     Payment.card => 'Cartão',
+    Payment.debit => 'Cartão de débito',
     Payment.voucher => 'Voucher',
     Payment.balance => 'Saldo',
     Money.brl => 'BRL',
@@ -42,12 +56,12 @@ extension Labels on Enum {
     AccountKind.checking => 'Conta corrente',
     AccountKind.savings => 'Poupança',
     AccountKind.cash => 'Carteira',
-    AccountKind.investment => 'Investimento',
+    AccountKind.investment => 'Conta investimento',
     AccountKind.card => 'Cartão de crédito',
+    AccountKind.debitCard => 'Cartão de débito',
+    AccountKind.piggyBank => 'Cofrinho',
     AccountKind.bankAndCard => 'Conta e cartão',
-    AccountKind.other => 'Outra',
-    CostCenter.personal => 'Pessoal',
-    CostCenter.business => 'Empresa',
+    AccountKind.other => 'Outras',
     _ => name,
   };
 }
@@ -76,6 +90,11 @@ String dayKey(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 String monthKey(DateTime date) => DateFormat('yyyy-MM').format(date);
 String brl(int cents) =>
     NumberFormat.currency(locale: 'pt_BR', symbol: r'R$').format(cents / 100);
+
+double? monthlyVariation(int current, int previous) {
+  if (previous == 0) return current == 0 ? 0 : null;
+  return (current - previous) / previous.abs();
+}
 
 DateTime exactDay(String value) {
   if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
@@ -122,6 +141,31 @@ String randomId() {
 abstract interface class LedgerRecord {
   String get id;
   Map<String, Object?> toMap();
+}
+
+class CostCenter implements LedgerRecord {
+  CostCenter(this.id, String name) : name = name.trim() {
+    if (!_identifier.hasMatch(id) ||
+        this.name.isEmpty ||
+        this.name.runes.length > maxAccountName ||
+        _controlCharacters.hasMatch(this.name)) {
+      throw const FormatException('Informe um nome de centro de custo válido.');
+    }
+  }
+
+  static const personal = 'personal';
+  static const business = 'business';
+  static const defaults = {personal: 'Pessoal', business: 'Empresa'};
+
+  @override
+  final String id;
+  final String name;
+
+  @override
+  Map<String, Object?> toMap() => {'record': 'center', 'id': id, 'name': name};
+
+  factory CostCenter.fromMap(Map<String, Object?> map) =>
+      CostCenter(map['id'] as String, map['name'] as String);
 }
 
 class FinanceAccount {
@@ -230,6 +274,8 @@ class Entry implements LedgerRecord {
     exactDay(date);
     if (!_identifier.hasMatch(id) ||
         !validAccountId(account) ||
+        (!CostCenter.defaults.containsKey(center) &&
+            !_identifier.hasMatch(center)) ||
         amount < 1 ||
         amount > maxAmount ||
         fx < 1 ||
@@ -270,7 +316,7 @@ class Entry implements LedgerRecord {
   final Movement type;
   final Payment payment;
   final Money currency;
-  final CostCenter center;
+  final String center;
   final int amount, fx, installments;
 
   int get amountBrl =>
@@ -282,7 +328,7 @@ class Entry implements LedgerRecord {
 
   String get cardAccount => settlementCard ?? account;
 
-  int get cashDelta => payment != Payment.pix && payment != Payment.balance
+  int get cashDelta => !payment.isCashMovement && payment != Payment.balance
       ? 0
       : isCredit
       ? amountBrl
@@ -311,7 +357,7 @@ class Entry implements LedgerRecord {
     'currency': currency.name,
     'account': account,
     if (settlementCard != null) 'invoice_account': settlementCard,
-    'center': center.name,
+    'center': center,
     'amount': amount,
     'fx': fx,
     'installments': installments,
@@ -324,7 +370,7 @@ class Entry implements LedgerRecord {
     payment: Payment.values.byName(map['payment'] as String),
     currency: Money.values.byName(map['currency'] as String),
     account: map['account'] as String,
-    center: CostCenter.values.byName(map['center'] as String),
+    center: map['center'] as String,
     amount: map['amount'] as int,
     fx: map['fx'] as int,
     description: map['description'] as String,
@@ -335,17 +381,25 @@ class Entry implements LedgerRecord {
 }
 
 class Invoice {
-  const Invoice(this.charges, this.paid);
+  const Invoice(this.charges, this.paid, [this.consolidatedOutstanding]);
   final int charges, paid;
-  int get outstanding => max(0, charges - paid);
+  final int? consolidatedOutstanding;
+  int get outstanding => consolidatedOutstanding ?? max(0, charges - paid);
 }
 
 class Ledger {
-  Ledger(this.entries, {this.accountChanges = const {}})
-    : accounts = {
-        for (final change in accountChanges.values)
-          change.account.id: change.account,
-      } {
+  Ledger(
+    this.entries, {
+    this.accountChanges = const {},
+    List<CostCenter> customCenters = const [],
+  }) : accounts = {
+         for (final change in accountChanges.values)
+           change.account.id: change.account,
+       },
+       centers = {
+         ...CostCenter.defaults,
+         for (final item in customCenters) item.id: item.name,
+       } {
     for (final entry in entries) {
       for (final id in {entry.account, entry.cardAccount}) {
         final name = legacyAccountNames[id];
@@ -366,6 +420,7 @@ class Ledger {
   final List<Entry> entries;
   final Map<String, AccountChange> accountChanges;
   final Map<String, FinanceAccount> accounts;
+  final Map<String, String> centers;
 
   int balance(String month, {String? account}) {
     final first = exactDay('$month-01');
@@ -410,6 +465,17 @@ class Ledger {
     return Invoice(charges, paid);
   }
 
+  Invoice allInvoices(Iterable<String> cards, String month) {
+    var charges = 0, paid = 0, outstanding = 0;
+    for (final card in cards) {
+      final bill = invoice(card, month);
+      charges += bill.charges;
+      paid += bill.paid;
+      outstanding += bill.outstanding;
+    }
+    return Invoice(charges, paid, outstanding);
+  }
+
   int cardSpending(String month, {String? account}) => entries
       .where((entry) => account == null || entry.account == account)
       .fold(0, (total, entry) => total + entry.invoiceDelta(month));
@@ -420,7 +486,7 @@ class Ledger {
             (account == null || e.account == account) &&
             e.date.startsWith(month) &&
             e.type == Movement.income &&
-            e.payment == Payment.pix,
+            e.payment.isCashMovement,
       )
       .fold(0, (total, e) => total + e.amountBrl);
 
@@ -433,7 +499,7 @@ class Ledger {
             e.invoiceDelta(month) +
             (e.date.startsWith(month) &&
                     e.type == Movement.expense &&
-                    e.payment == Payment.pix
+                    e.payment.isCashMovement
                 ? e.amountBrl
                 : 0),
       );

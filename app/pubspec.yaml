@@ -1,7 +1,7 @@
 name: financas
 description: Controle financeiro local para Android e iPhone.
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: ^3.14.0
@@ -12,13 +12,15 @@ dependencies:
   material_ui: ^1.13.0
   crypto: ^3.0.8
   csv: 6.0.0
-  file_selector: ^1.1.0
   flutter_secure_storage: ^11.2.0
   intl: ^0.20.3
   sqflite_sqlcipher: 3.4.1
   cryptography: ^2.9.0
   passkeys: ^2.24.2
   xml: ^7.2.0
+  local_auth: 3.0.3
+  pdfrx: 3.6.0
+  archive: ^4.0.9
 
 dev_dependencies:
   flutter_test:

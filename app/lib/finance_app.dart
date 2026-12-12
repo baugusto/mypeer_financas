@@ -1,12 +1,15 @@
 import 'dart:async';
 
-import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'account_settings.dart';
 import 'import_csv.dart';
 import 'import_ofx.dart';
+import 'import_pdf.dart';
+import 'import_xlsx.dart';
 import 'ledger.dart';
 import 'storage.dart';
 import 'sync_panel.dart';
@@ -61,7 +64,10 @@ ThemeData financeTheme(Brightness brightness) {
 }
 
 class FinanceApp extends StatefulWidget {
-  const FinanceApp({super.key});
+  const FinanceApp({super.key, this.authenticate, this.openVault});
+
+  final Future<bool> Function()? authenticate;
+  final Future<Vault> Function()? openVault;
 
   @override
   State<FinanceApp> createState() => _FinanceAppState();
@@ -69,9 +75,11 @@ class FinanceApp extends StatefulWidget {
 
 class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
+  final authentication = LocalAuthentication();
   Vault? vault;
   Future<void>? closing;
-  bool opening = false, veiled = false, picking = false;
+  Completer<void>? resumeSignal;
+  bool opening = false, foreground = true, systemFlow = false, locked = true;
   String? error;
   ThemeMode theme = ThemeMode.system;
   int lockGeneration = 0;
@@ -80,6 +88,9 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    foreground = state == null || state == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addPostFrameCallback((_) => requestUnlock());
   }
 
   @override
@@ -89,8 +100,14 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void requestUnlock() {
+    if (mounted && foreground && locked && !systemFlow && !opening) {
+      unawaited(unlock());
+    }
+  }
+
   Future<void> unlock() async {
-    if (opening) return;
+    if (opening || !foreground || systemFlow || !locked) return;
     final generation = lockGeneration;
     setState(() {
       opening = true;
@@ -98,42 +115,91 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     });
     try {
       await closing;
-      final next = await Vault.open();
-      if (!mounted || generation != lockGeneration) {
-        await next.close();
+      final verified =
+          await (widget.authenticate?.call() ??
+              authentication.authenticate(
+                localizedReason:
+                    'Confirme sua identidade para abrir o cofre financeiro.',
+                persistAcrossBackgrounding: false,
+              ));
+      if (!await readyToShow(generation)) return;
+      if (!verified) {
+        setState(() => error = 'Autentique-se para acessar o cofre.');
         return;
       }
-      setState(() => vault = next);
+      if (vault == null) {
+        final next = await (widget.openVault?.call() ?? Vault.open());
+        if (!await readyToShow(generation)) {
+          await next.close();
+          return;
+        }
+        vault = next;
+      }
+      setState(() => locked = false);
     } catch (_) {
       if (mounted) {
         setState(
-          () => error = 'Não foi possível abrir o cofre. Confira a proteção do aparelho e tente novamente.',
+          () => error = 'Confirme que o aparelho tem biometria ou código de bloqueio configurado.',
         );
       }
     } finally {
-      if (mounted) setState(() => opening = false);
+      if (mounted) {
+        setState(() => opening = false);
+        if (generation != lockGeneration && foreground) requestUnlock();
+      }
     }
   }
 
+  Future<bool> readyToShow(int generation) async {
+    if (mounted && generation == lockGeneration && !foreground) {
+      final pending = resumeSignal ??= Completer<void>();
+      await pending.future.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    }
+    return mounted && generation == lockGeneration && foreground;
+  }
+
   void lock() {
-    if (vault == null) return;
     lockGeneration++;
-    final old = vault!;
+    final old = vault;
     navigator.currentState?.popUntil((route) => route.isFirst);
-    setState(() => vault = null);
-    closing = old.close();
-    unawaited(closing);
+    setState(() {
+      vault = null;
+      locked = true;
+    });
+    if (old != null) {
+      closing = old.close();
+      unawaited(closing);
+    }
+  }
+
+  void setSystemFlow(bool active) {
+    systemFlow = active;
+    if (!active) requestUnlock();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
     if (state == AppLifecycleState.resumed) {
-      setState(() => veiled = false);
-    } else if (state == AppLifecycleState.inactive) {
-      setState(() => veiled = true);
-    } else if (state == AppLifecycleState.paused && !opening && !picking) {
-      lock();
+      setState(() => foreground = true);
+      resumeSignal?.complete();
+      resumeSignal = null;
+      requestUnlock();
+      return;
+    }
+    setState(() {
+      foreground = false;
+      if (!opening || state != AppLifecycleState.inactive) locked = true;
+    });
+    if (state != AppLifecycleState.inactive && !systemFlow) {
+      if (vault != null && !opening) {
+        lock();
+      } else if (opening) {
+        lockGeneration++;
+      }
     }
   }
 
@@ -148,52 +214,65 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     theme: financeTheme(Brightness.light),
     darkTheme: financeTheme(Brightness.dark),
     themeMode: theme,
-    builder: (context, child) => Stack(
-      children: [
-        child!,
-        if (veiled)
-          Positioned.fill(
-            child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
+    builder: (context, child) {
+      final showLedger = foreground && !locked && vault != null;
+      return Stack(
+        children: [
+          ExcludeFocus(
+            excluding: !showLedger,
+            child: Offstage(offstage: !showLedger, child: child!),
           ),
-      ],
-    ),
-    home: vault == null
-        ? Scaffold(
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 360),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.lock_outline, size: 44),
-                      const SizedBox(height: 12),
-                      Text(
-                        'MyPeer Finanças',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        error ?? 'Seu cofre financeiro neste aparelho.',
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 18),
-                      FilledButton.icon(
-                        onPressed: opening ? null : unlock,
-                        icon: const Icon(Icons.fingerprint),
-                        label: Text(opening ? 'Abrindo cofre…' : 'Desbloquear'),
-                      ),
-                    ],
+          if (!foreground)
+            Positioned.fill(
+              child: ColoredBox(
+                color: Theme.of(context).scaffoldBackgroundColor,
+              ),
+            )
+          else if (!showLedger)
+            Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 360),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.lock_outline, size: 44),
+                        const SizedBox(height: 12),
+                        Text(
+                          'MyPeer Finanças',
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          error ?? 'Seu cofre financeiro neste aparelho.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 18),
+                        FilledButton.icon(
+                          onPressed: opening ? null : unlock,
+                          icon: const Icon(Icons.fingerprint),
+                          label: Text(
+                            opening ? 'Abrindo cofre…' : 'Desbloquear',
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          )
+        ],
+      );
+    },
+    home: vault == null
+        ? const SizedBox.shrink()
         : LedgerScreen(
             load: vault!.readLedger,
             save: vault!.saveAll,
             saveAccount: vault!.saveAccount,
+            saveCenter: vault!.saveCenter,
             onLock: lock,
             onTheme: () => setState(() {
               final isDark =
@@ -206,17 +285,15 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
                           Brightness.dark);
               theme = isDark ? ThemeMode.light : ThemeMode.dark;
             }),
-            onPick: (active) => picking = active,
+            onPick: setSystemFlow,
             onSync: (pageContext) async {
               final opened = vault;
               if (opened == null) return false;
               return await showDialog<bool>(
                     context: pageContext,
                     barrierDismissible: false,
-                    builder: (_) => SyncPanel(
-                      vault: opened,
-                      onSystemFlow: (active) => picking = active,
-                    ),
+                    builder: (_) =>
+                        SyncPanel(vault: opened, onSystemFlow: setSystemFlow),
                   ) ??
                   true;
             },
@@ -230,6 +307,7 @@ class LedgerScreen extends StatefulWidget {
     required this.load,
     required this.save,
     required this.saveAccount,
+    required this.saveCenter,
     required this.onLock,
     required this.onTheme,
     this.onPick,
@@ -239,6 +317,7 @@ class LedgerScreen extends StatefulWidget {
   final Future<Ledger> Function() load;
   final Future<int> Function(List<Entry>, {bool importing}) save;
   final Future<void> Function(FinanceAccount, String?) saveAccount;
+  final Future<void> Function(CostCenter) saveCenter;
   final VoidCallback onLock, onTheme;
   final ValueChanged<bool>? onPick;
   final Future<bool> Function(BuildContext)? onSync;
@@ -254,11 +333,11 @@ class _LedgerScreenState extends State<LedgerScreen> {
   final parts = TextEditingController(text: '1');
   final search = TextEditingController();
   late DateTime month, date, invoiceMonth;
-  String? filter, account, card, invoiceCard;
+  String? filter, account, card, accountFilter, invoiceCard;
   Movement type = Movement.expense;
   Payment payment = Payment.pix;
   Money currency = Money.brl;
-  CostCenter center = CostCenter.personal;
+  String center = CostCenter.personal;
   Ledger ledger = Ledger([]);
   bool editing = false, saving = false, loading = true;
   int section = 0;
@@ -283,6 +362,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
   List<Payment> get entryPayments => [
     if (cashAccounts.isNotEmpty) Payment.pix,
     if (creditAccounts.isNotEmpty) Payment.card,
+    if (cashAccounts.isNotEmpty) Payment.debit,
     if (cashAccounts.isNotEmpty) Payment.voucher,
   ];
 
@@ -344,20 +424,46 @@ class _LedgerScreenState extends State<LedgerScreen> {
           entry.cardAccount == current?.id &&
           (entry.payment == Payment.card || entry.type == Movement.settlement),
     );
-    final kinds = AccountKind.values
-        .where(
-          (kind) =>
-              kind == current?.kind ||
-              ((!usedForCash || kind.hasCash) &&
-                  (!usedForCard || kind.hasCard)),
-        )
-        .toList();
+    final kinds =
+        [
+              ...newAccountKinds,
+              if (current != null && !newAccountKinds.contains(current.kind))
+                current.kind,
+            ]
+            .where(
+              (kind) =>
+                  kind == current?.kind ||
+                  ((!usedForCash || kind.hasCash) &&
+                      (!usedForCard || kind.hasCard)),
+            )
+            .toList();
     final result = await showDialog<FinanceAccount>(
       context: context,
       builder: (_) => AccountEditor(account: current, kinds: kinds),
     );
     if (!mounted || result == null) return null;
     return await storeAccount(result, existing) ? result : null;
+  }
+
+  Future<void> addCenter() async {
+    if (saving) return;
+    final result = await showDialog<CostCenter>(
+      context: context,
+      builder: (_) => const CenterEditor(),
+    );
+    if (!mounted || result == null) return;
+    setState(() => saving = true);
+    try {
+      await widget.saveCenter(result);
+      await refresh();
+      if (mounted) notify('Centro de custo cadastrado.');
+    } on FormatException catch (problem) {
+      if (mounted) notify(problem.message);
+    } catch (_) {
+      if (mounted) notify('Não foi possível cadastrar o centro de custo.');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   Future<bool> storeAccount(FinanceAccount value, String? previous) async {
@@ -447,6 +553,10 @@ class _LedgerScreenState extends State<LedgerScreen> {
       invoiceCard = forCard;
       type = forInvoice ? Movement.settlement : Movement.expense;
       payment = cashAccounts.isNotEmpty ? Payment.pix : Payment.card;
+      if (!forInvoice &&
+          ledger.accounts[account]?.kind == AccountKind.debitCard) {
+        payment = Payment.debit;
+      }
       currency = Money.brl;
       if (forInvoice) {
         account = selectedAccount(cashAccounts, forCard)?.id;
@@ -532,31 +642,36 @@ class _LedgerScreenState extends State<LedgerScreen> {
     if (!mounted || chosen == null) return;
     setState(() => saving = true);
     try {
-      XFile? file;
+      Map<Object?, Object?>? file;
       widget.onPick?.call(true);
       try {
-        file = await openFile();
+        file = await const MethodChannel('br.com.mypeer.financas/vault')
+            .invokeMapMethod('pickStatement');
       } finally {
         widget.onPick?.call(false);
       }
       if (file == null || !mounted) return;
-      final suffix = file.name.toLowerCase().split('.').last;
-      if (suffix != 'csv' && suffix != 'ofx') {
-        throw const FormatException('Escolha um extrato CSV ou OFX.');
+      final suffix = file['extension'] as String;
+      final bytes = file['bytes'] as Uint8List;
+      final limit = switch (suffix) {
+        'csv' || 'ofx' => maxImportBytes,
+        'xlsx' => maxXlsxBytes,
+        'pdf' => maxPdfBytes,
+        _ => throw const FormatException(
+          'Escolha um extrato CSV, OFX, XLSX ou PDF.',
+        ),
+      };
+      if (bytes.isEmpty || bytes.length > limit) {
+        throw FormatException(
+          'Escolha um arquivo de até ${limit ~/ (1024 * 1024)} MB.',
+        );
       }
-      if (await file.length() > maxImportBytes) {
-        throw const FormatException('O arquivo excede 2 MB.');
-      }
-      final bytes = <int>[];
-      await for (final chunk in file.openRead()) {
-        if (bytes.length + chunk.length > maxImportBytes) {
-          throw const FormatException('O arquivo excede 2 MB.');
-        }
-        bytes.addAll(chunk);
-      }
-      final rows = suffix == 'ofx'
-          ? await readOfx(bytes, chosen.id)
-          : await readCsv(bytes, chosen.id);
+      final rows = await switch (suffix) {
+        'ofx' => readOfx(bytes, chosen.id),
+        'xlsx' => readXlsx(bytes, chosen.id),
+        'pdf' => readPdf(bytes, chosen.id),
+        _ => readCsv(bytes, chosen.id),
+      };
       if (!mounted) return;
       final ids = entries.map((e) => e.id).toSet();
       final newRows = rows.where((e) => !ids.contains(e.id)).toList();
@@ -617,6 +732,14 @@ class _LedgerScreenState extends State<LedgerScreen> {
       final count = await widget.save(newRows, importing: true);
       await refresh();
       if (mounted) notify('$count lançamento(s) salvo(s) no aparelho.');
+    } on PlatformException catch (problem) {
+      if (mounted) {
+        notify(switch (problem.code) {
+          'format' => 'Escolha um extrato CSV, OFX, XLSX ou PDF.',
+          'size' => 'O arquivo está vazio ou excede o limite de tamanho.',
+          _ => 'Não foi possível abrir o arquivo selecionado.',
+        });
+      }
     } on FormatException catch (problem) {
       if (mounted) notify(problem.message);
     } catch (_) {
@@ -657,18 +780,21 @@ class _LedgerScreenState extends State<LedgerScreen> {
         (Icons.grid_view_rounded, 'Resumo'),
         (Icons.receipt_long, 'Histórico'),
         (Icons.credit_card, 'Cartões'),
+        (Icons.account_balance_wallet_outlined, 'Contas'),
         (Icons.settings_outlined, 'Ajustes'),
       ];
       final page = switch (section) {
         1 => history(),
         2 => cards(),
-        3 => AccountSettings(
+        3 => accountOverview(wide),
+        4 => AccountSettings(
           ledger: ledger,
           accounts: accounts,
           saving: saving,
           onEdit: editAccount,
           onArchive: toggleArchive,
           onAdjustment: adjustBalance,
+          onAddCenter: addCenter,
         ),
         _ => summary(wide),
       };
@@ -714,6 +840,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
               ? Row(
                   children: [
                     NavigationRail(
+                      scrollable: true,
                       selectedIndex: section,
                       onDestinationSelected: (index) =>
                           setState(() => section = index),
@@ -730,7 +857,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     Expanded(
                       child: Column(
                         children: [
-                          if (section != 3) toolbar(wide: true),
+                          if (section < 3) toolbar(wide: true),
                           Expanded(
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -749,9 +876,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
               ? entryForm()
               : Column(
                   children: [
-                    if (section != 3) toolbar(wide: false),
+                    if (section < 3) toolbar(wide: false),
                     Expanded(child: page),
-                    if (section != 3)
+                    if (section != 4)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
                         child: SizedBox(
@@ -845,6 +972,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
 
   Widget summary(bool wide) {
     final key = monthKey(month);
+    final previous = monthKey(DateTime(month.year, month.month - 1));
     final flows = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -857,11 +985,20 @@ class _LedgerScreenState extends State<LedgerScreen> {
         Row(
           children: [
             Expanded(
-              child: metric('Entradas', ledger.income(key, account: filter)),
+              child: metric(
+                'Entradas',
+                ledger.income(key, account: filter),
+                previous: ledger.income(previous, account: filter),
+              ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: metric('Gastos', ledger.spending(key, account: filter)),
+              child: metric(
+                'Gastos',
+                ledger.spending(key, account: filter),
+                previous: ledger.spending(previous, account: filter),
+                spending: true,
+              ),
             ),
           ],
         ),
@@ -871,6 +1008,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         trend(
           'Consumo por fatura',
           (m) => ledger.cardSpending(m, account: filter),
+          spending: true,
         ),
       ],
     );
@@ -916,7 +1054,45 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
   }
 
-  Widget metric(String label, int value, {bool highlight = false}) => Card(
+  Widget variation(
+    int value,
+    int previous, {
+    bool spending = false,
+    bool compact = false,
+  }) {
+    final change = monthlyVariation(value, previous);
+    final style = Theme.of(context).textTheme.labelSmall;
+    final scheme = Theme.of(context).colorScheme;
+    final positive = change != null && change > 0;
+    final favorable = positive != spending;
+    final color = change == null || change == 0
+        ? scheme.onSurfaceVariant
+        : favorable
+        ? (scheme.brightness == Brightness.dark
+              ? const Color(0xFF76DCA6)
+              : const Color(0xFF176B42))
+        : scheme.error;
+    final label = change == null
+        ? (compact ? '—' : 'Sem base')
+        : '${change > 0
+              ? '+'
+              : change < 0
+              ? '−'
+              : ''}${NumberFormat.decimalPercentPattern(locale: 'pt_BR', decimalDigits: change == 0 ? 0 : 1).format(change.abs())}';
+    return Text(
+      compact ? label : '$label vs. mês anterior',
+      style: style?.copyWith(color: color, fontWeight: FontWeight.w600),
+      maxLines: compact ? 1 : 2,
+    );
+  }
+
+  Widget metric(
+    String label,
+    int value, {
+    bool highlight = false,
+    int? previous,
+    bool spending = false,
+  }) => Card(
     child: Padding(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -936,17 +1112,32 @@ class _LedgerScreenState extends State<LedgerScreen> {
                         ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
+          if (previous != null) ...[
+            const SizedBox(height: 4),
+            variation(value, previous, spending: spending),
+          ],
         ],
       ),
     ),
   );
 
-  Widget trend(String title, int Function(String) value) {
+  Widget trend(
+    String title,
+    int Function(String) value, {
+    bool spending = false,
+  }) {
     final months = List.generate(
       6,
       (i) => DateTime(month.year, month.month - 5 + i),
     );
     final values = months.map((m) => value(monthKey(m))).toList();
+    final firstPrevious = value(
+      monthKey(DateTime(month.year, month.month - 6)),
+    );
+    final fullMonth = DateFormat('MMMM yyyy', 'pt_BR');
+    final shortMonth = DateFormat('MMM', 'pt_BR');
+    final abbreviated = NumberFormat.compact(locale: 'pt_BR');
+    final styles = Theme.of(context).textTheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -954,6 +1145,23 @@ class _LedgerScreenState extends State<LedgerScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(title, style: Theme.of(context).textTheme.titleSmall),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  brl(values.last),
+                  style: styles.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                variation(
+                  values.last,
+                  values[values.length - 2],
+                  spending: spending,
+                ),
+              ],
+            ),
             Semantics(
               label:
                   'Seis meses. Valor no mês selecionado: ${brl(values.last)}',
@@ -969,22 +1177,46 @@ class _LedgerScreenState extends State<LedgerScreen> {
             ),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: months
-                  .map(
-                    (m) => Expanded(
-                      child: Text(
-                        DateFormat(
-                          'MMM',
-                          'pt_BR',
-                        ).format(m).replaceAll('.', ''),
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall,
+              children: [
+                for (var index = 0; index < months.length; index++)
+                  Expanded(
+                    child: Tooltip(
+                      message:
+                          '${fullMonth.format(months[index])} · ${brl(values[index])}',
+                      child: Column(
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              shortMonth
+                                  .format(months[index])
+                                  .replaceAll('.', ''),
+                              style: styles.labelSmall,
+                            ),
+                          ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              abbreviated.format(values[index] / 100),
+                              style: styles.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: variation(
+                              values[index],
+                              index == 0 ? firstPrevious : values[index - 1],
+                              spending: spending,
+                              compact: true,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  )
-                  .toList(),
+                  ),
+              ],
             ),
           ],
         ),
@@ -1012,6 +1244,10 @@ class _LedgerScreenState extends State<LedgerScreen> {
           label: const Text('Importar extrato'),
         ),
       ),
+      Text(
+        'CSV, OFX, XLSX ou PDF com texto',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
       const SizedBox(height: 8),
       ...rows(
         entries.where(
@@ -1024,6 +1260,79 @@ class _LedgerScreenState extends State<LedgerScreen> {
     ],
   );
 
+  Widget accountOverview(bool wide) {
+    final today = DateTime.now();
+    final todayKey = dayKey(today);
+    final options = accounts.where((item) => item.hasCash).toList();
+    final chosen = options
+        .where((item) => item.id == accountFilter)
+        .firstOrNull;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        accountChoice(
+          'Conta',
+          chosen,
+          options,
+          (value) =>
+              setState(() => accountFilter = value.isEmpty ? null : value),
+          allLabel: 'Todas as contas',
+        ),
+        const SizedBox(height: 10),
+        metric(
+          'Saldo atual',
+          ledger.balanceOn(today, account: chosen?.id),
+          highlight: true,
+        ),
+        const SizedBox(height: 8),
+        if (chosen == null)
+          for (final item in options)
+            ListTile(
+              title: Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(item.archived ? 'Arquivada' : item.kind.label),
+              trailing: Text(brl(ledger.balanceOn(today, account: item.id))),
+              onTap: () => setState(() => accountFilter = item.id),
+            ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: saving ? null : () => setState(() => section = 4),
+              icon: const Icon(Icons.settings_outlined),
+              label: const Text('Gerenciar contas'),
+            ),
+            if (wide && !editing)
+              FilledButton.icon(
+                onPressed: saving ? null : newEntry,
+                icon: const Icon(Icons.add),
+                label: const Text('Novo lançamento'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          'Últimas movimentações',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        ...rows(
+          entries
+              .where(
+                (entry) =>
+                    entry.cashDelta != 0 &&
+                    entry.date.compareTo(todayKey) <= 0 &&
+                    (chosen == null || entry.account == chosen.id),
+              )
+              .take(20),
+        ),
+      ],
+    );
+  }
+
   Widget cards() {
     final options = accounts
         .where(
@@ -1035,8 +1344,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
               ),
         )
         .toList();
-    final chosen = selectedAccount(options, card);
-    if (chosen == null) {
+    if (options.isEmpty) {
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1045,7 +1353,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
           Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
-              onPressed: saving ? null : () => setState(() => section = 3),
+              onPressed: saving ? null : () => setState(() => section = 4),
               icon: const Icon(Icons.settings_outlined),
               label: const Text('Gerenciar contas'),
             ),
@@ -1053,8 +1361,13 @@ class _LedgerScreenState extends State<LedgerScreen> {
         ],
       );
     }
-    final cardId = chosen.id;
-    final current = ledger.invoice(cardId, monthKey(month));
+    final chosen = options.length == 1
+        ? options.single
+        : options.where((item) => item.id == card).firstOrNull;
+    final ids = chosen == null
+        ? options.map((item) => item.id).toSet()
+        : {chosen.id};
+    final current = ledger.allInvoices(ids, monthKey(month));
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1062,7 +1375,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
           'Cartão',
           chosen,
           options,
-          (value) => setState(() => card = value),
+          (value) => setState(() => card = value.isEmpty ? null : value),
+          allLabel: options.length > 1 ? 'Todos os cartões' : null,
         ),
         const SizedBox(height: 10),
         metric('Fatura em aberto', current.outstanding, highlight: true),
@@ -1074,7 +1388,35 @@ class _LedgerScreenState extends State<LedgerScreen> {
           child: OutlinedButton(
             onPressed: saving || current.outstanding == 0
                 ? null
-                : () => newEntry(forCard: cardId),
+                : () async {
+                    final selected =
+                        chosen ??
+                        await showDialog<FinanceAccount>(
+                          context: context,
+                          builder: (dialog) => SimpleDialog(
+                            title: const Text('Qual fatura você vai pagar?'),
+                            children: options
+                                .where(
+                                  (item) =>
+                                      ledger
+                                          .invoice(item.id, monthKey(month))
+                                          .outstanding >
+                                      0,
+                                )
+                                .map(
+                                  (item) => SimpleDialogOption(
+                                    onPressed: () =>
+                                        Navigator.pop(dialog, item),
+                                    child: Text(item.name),
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        );
+                    if (mounted && selected != null) {
+                      await newEntry(forCard: selected.id);
+                    }
+                  },
             child: const Text('Registrar pagamento'),
           ),
         ),
@@ -1091,8 +1433,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
             trailing: Text(
               brl(
                 ledger
-                    .invoice(
-                      cardId,
+                    .allInvoices(
+                      ids,
                       monthKey(DateTime(month.year, month.month + i)),
                     )
                     .charges,
@@ -1103,7 +1445,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         ...rows(
           entries.where(
             (e) =>
-                e.cardAccount == cardId &&
+                ids.contains(e.cardAccount) &&
                 (e.invoiceDelta(monthKey(month)) != 0 ||
                     (e.type == Movement.settlement &&
                         e.invoice == monthKey(month))),
@@ -1141,7 +1483,14 @@ class _LedgerScreenState extends State<LedgerScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              '${isAdjustment(e.type) ? e.type.label : e.payment.label} · ${accountLabel(e.account)}${isAdjustment(e.type) ? '' : ' · ${e.center.label}'}',
+              [
+                if (section == 3)
+                  DateFormat('dd/MM', 'pt_BR').format(exactDay(e.date)),
+                isAdjustment(e.type) ? e.type.label : e.payment.label,
+                accountLabel(section == 2 ? e.cardAccount : e.account),
+                if (!isAdjustment(e.type) && section != 3)
+                  ledger.centers[e.center] ?? 'Centro de custo',
+              ].join(' · '),
             ),
             trailing: Text(
               '${e.isCredit ? '+' : '−'}${brl(section == 2 && e.payment == Payment.card ? e.invoiceDelta(monthKey(month)).abs() : e.amountBrl)}',
@@ -1158,24 +1507,26 @@ class _LedgerScreenState extends State<LedgerScreen> {
     String label,
     FinanceAccount? selected,
     List<FinanceAccount> options,
-    ValueChanged<String> update,
-  ) => DropdownButtonFormField<String>(
-    key: ValueKey((label, selected?.id)),
-    initialValue: selected?.id,
+    ValueChanged<String> update, {
+    String? allLabel,
+  }) => DropdownButtonFormField<String>(
+    key: ValueKey((label, selected?.id, allLabel)),
+    initialValue: selected?.id ?? (allLabel == null ? null : ''),
     isExpanded: true,
     decoration: InputDecoration(labelText: label),
-    items: options
-        .map(
-          (item) => DropdownMenuItem(
-            value: item.id,
-            child: Text(
-              item.archived ? '${item.name} (arquivada)' : item.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+    items: [
+      if (allLabel != null) DropdownMenuItem(value: '', child: Text(allLabel)),
+      ...options.map(
+        (item) => DropdownMenuItem(
+          value: item.id,
+          child: Text(
+            item.archived ? '${item.name} (arquivada)' : item.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-        )
-        .toList(),
+        ),
+      ),
+    ],
     onChanged: saving || options.isEmpty
         ? null
         : (value) {
@@ -1282,11 +1633,30 @@ class _LedgerScreenState extends State<LedgerScreen> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: choice(
-                    'Centro de custo',
-                    center,
-                    CostCenter.values,
-                    (v) => setState(() => center = v),
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey(center),
+                    initialValue: center,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Centro de custo',
+                    ),
+                    items: ledger.centers.entries
+                        .map(
+                          (item) => DropdownMenuItem(
+                            value: item.key,
+                            child: Text(
+                              item.value,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: saving
+                        ? null
+                        : (value) {
+                            if (value != null) setState(() => center = value);
+                          },
                   ),
                 ),
               ],

@@ -33,6 +33,7 @@ void main() {
               return batch.length;
             },
             saveAccount: (_, _) async {},
+            saveCenter: (_) async {},
             onLock: () {},
             onTheme: () {},
           ),
@@ -60,6 +61,7 @@ void main() {
     await initializeDateFormatting('pt_BR');
     final changes = <String, AccountChange>{};
     final entries = <Entry>[];
+    final customCenters = <CostCenter>[];
     final view = tester.view;
     addTearDown(view.resetPhysicalSize);
     addTearDown(view.resetDevicePixelRatio);
@@ -68,8 +70,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: LedgerScreen(
-          load: () async =>
-              Ledger(List.of(entries), accountChanges: Map.of(changes)),
+          load: () async => Ledger(
+            List.of(entries),
+            accountChanges: Map.of(changes),
+            customCenters: List.of(customCenters),
+          ),
           save: (batch, {bool importing = false}) async {
             entries.addAll(batch);
             return batch.length;
@@ -83,6 +88,7 @@ void main() {
               (current?.revision ?? 0) + 1,
             );
           },
+          saveCenter: (value) async => customCenters.add(value),
           onLock: () {},
           onTheme: () {},
         ),
@@ -154,5 +160,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(changes.values.single.account.id, entries.single.account);
     expect(changes.values.single.account.name, 'Minha carteira');
+
+    await tester.tap(find.text('Novo centro de custo'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Nome do centro de custo'),
+      'Casa',
+    );
+    await tester.tap(find.text('Salvar centro'));
+    await tester.pumpAndSettle();
+    expect(customCenters.single.name, 'Casa');
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Contas'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Todas as contas'), findsOneWidget);
+    expect(find.text('Saldo atual'), findsOneWidget);
+    expect(find.text('Conferência'), findsOneWidget);
   });
 }

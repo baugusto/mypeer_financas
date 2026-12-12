@@ -12,6 +12,7 @@ class AccountSettings extends StatelessWidget {
     required this.onEdit,
     required this.onArchive,
     required this.onAdjustment,
+    required this.onAddCenter,
   });
 
   final Ledger ledger;
@@ -19,6 +20,7 @@ class AccountSettings extends StatelessWidget {
   final bool saving;
   final ValueChanged<FinanceAccount?> onEdit;
   final ValueChanged<FinanceAccount> onArchive, onAdjustment;
+  final VoidCallback onAddCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -102,9 +104,75 @@ class AccountSettings extends StatelessWidget {
               ),
             ),
           ),
+        const SizedBox(height: 18),
+        Text('Centros de custo', style: theme.textTheme.titleLarge),
+        for (final center in ledger.centers.values)
+          ListTile(
+            leading: const Icon(Icons.label_outline),
+            title: Text(center),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: saving ? null : onAddCenter,
+            icon: const Icon(Icons.add),
+            label: const Text('Novo centro de custo'),
+          ),
+        ),
       ],
     );
   }
+}
+
+class CenterEditor extends StatefulWidget {
+  const CenterEditor({super.key});
+
+  @override
+  State<CenterEditor> createState() => _CenterEditorState();
+}
+
+class _CenterEditorState extends State<CenterEditor> {
+  final name = TextEditingController();
+  String? error;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    try {
+      Navigator.pop(context, CostCenter(randomId(), name.text));
+    } on FormatException catch (problem) {
+      setState(() => error = problem.message);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('Novo centro de custo'),
+    content: TextField(
+      controller: name,
+      autofocus: true,
+      maxLength: maxAccountName,
+      textCapitalization: TextCapitalization.words,
+      onSubmitted: (_) => submit(),
+      decoration: InputDecoration(
+        labelText: 'Nome do centro de custo',
+        errorText: error,
+        counterText: '',
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(onPressed: submit, child: const Text('Salvar centro')),
+    ],
+  );
 }
 
 String _dateLabel(DateTime date) => DateFormat('dd/MM/yyyy').format(date);

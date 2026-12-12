@@ -5,7 +5,7 @@ O app Flutter roda em Android e iPhone. A conta de sincronização usa o RP ID `
 ## Cofre no aparelho
 
 - O banco usa SQLCipher e uma chave aleatória de 256 bits por instalação. O app verifica a disponibilidade do SQLCipher ao abrir o banco. O arquivo e o WAL estão no diretório privado, excluído dos backups automáticos do sistema.
-- O Android usa armazenamento de chave associado à autenticação por operação. O iOS usa a classe do Keychain que exige código do aparelho e uma política de presença. O app mascara a interface ao sair do primeiro plano. A coleta de um arquivo e o prompt de passkey são fluxos do sistema iniciados pelo usuário.
+- O Android usa armazenamento de chave associado à autenticação por operação. O iOS usa a classe do Keychain que exige código do aparelho e uma política de presença. O app oculta o cofre ao perder o primeiro plano e exige uma nova autenticação local na abertura ou no retorno. Enquanto o seletor ou o prompt de passkey estiver em uso, o fluxo fica preservado atrás do bloqueio. O desbloqueio local usa biometria ou credencial do aparelho.
 - Um lançamento e sua linha de fila são gravados na mesma transação. O app calcula saldo, fatura, gastos, parcelas e conversão localmente. Uma compra no cartão não baixa o caixa. O pagamento baixa o caixa sem repetir a despesa. Vouchers ficam no histórico.
 - Valores monetários são inteiros em centavos. O câmbio é fixado a seis casas e convertido com arredondamento em inteiros. O rateio de parcelas conserva o total.
 - Contas são identificadas por chaves estáveis. O nome exibido pode mudar sem alterar referências de lançamentos ou de deduplicação. Bancos usados pelo esquema anterior mantêm seus identificadores. A migração é aditiva e preserva a fila existente.
@@ -13,19 +13,21 @@ O app Flutter roda em Android e iPhone. A conta de sincronização usa o RP ID `
 
 ## Importação local
 
-O seletor nativo entrega o arquivo escolhido. O parser valida o formato e o conteúdo em uma tarefa separada, com limite de 2 MB e 3.000 linhas. Esta separação evita bloquear a interface; ela não é uma barreira de isolamento de segurança do sistema operacional. O parser não executa fórmulas, não acessa a rede e não escreve no banco. O lote é mostrado para revisão e gravado em uma transação após confirmação.
+O seletor nativo lê o arquivo em memória com limites aplicados antes e durante a leitura. A extração é local e o limite é de 3.000 lançamentos. Os parsers trabalham fora da interface. Fórmulas, links e ações do documento ficam fora do fluxo de execução. A prévia é mostrada antes da gravação em uma transação.
 
 - **CSV**. UTF-8, cabeçalho `data;valor;descricao`, datas DD/MM/AAAA ou AAAA-MM-DD, valores negativos para saída e positivos para entrada. Escolha a conta antes de importar. Este é um perfil de extrato em reais, não um importador genérico de qualquer layout bancário.
 - **OFX**. Extrato de conta corrente em reais, uma conta por arquivo, com FITID. São aceitos OFX legado e OFX em XML. O leitor rejeita DTDs e declarações de entidades. Créditos de cartão precisam de um adaptador próprio.
-- O mesmo registro não é reaplicado ao reimportar o mesmo formato. Se o mesmo movimento vier em dois formatos diferentes ou já tiver sido cadastrado à mão, revise a prévia antes de confirmar.
+- **XLSX**. Até 8 MB. Uma aba de extrato, com Data, Descrição ou Histórico, e Valor ou as colunas Débito e Crédito. Lê datas seriais do Excel. O leitor verifica o ZIP, limita a descompressão e bloqueia fórmulas nas colunas importadas, relacionamentos externos, macros e objetos incorporados.
+- **PDF**. Até 10 MB e 64 páginas. Extrato em reais com texto selecionável e linhas de data, descrição e valor. PDFium é usado somente para extrair texto. O pré-filtro rejeita conteúdo ativo identificado na estrutura do arquivo. PDFs escaneados exigem OCR, que está fora da versão atual.
+- CSV e OFX aceitam arquivos de até 2 MB. A identidade de linhas equivalentes é compartilhada entre CSV, XLSX e PDF. O OFX usa FITID. Revise a prévia quando o mesmo movimento já tiver sido registrado à mão ou aparecer com outra descrição.
 
-**Pendência**. Importação direta de XLSX e do formato da fatura Itaú. A futura implementação terá leitura limitada de ZIP/XML, fórmulas ignoradas fora das áreas de dados, verificação de conteúdo ativo e reconciliação entre compras, adiantamentos e pagamentos da fatura. Nenhum arquivo pessoal faz parte do repositório.
+A fatura Itaú exige um adaptador próprio para reconciliar compras, adiantamentos e pagamentos. Os perfis atuais importam extratos de conta, em reais.
 
 ## Sincronização cifrada
 
 O servidor autentica a passkey com WebAuthn, verifica o usuário e emite uma sessão curta. O aplicativo gera ou recebe uma chave de recuperação de 256 bits. Essa chave permanece no cofre local e deve ser guardada separadamente. É usada no aparelho para cifrar e verificar cada lançamento com AES-256-GCM. O servidor recebe um identificador, nonce e conteúdo cifrado. Uma confirmação repetida retorna a mesma sequência. A fila é baixada apenas após o servidor confirmar o lote.
 
-Nesta versão a sincronização é iniciada pelo usuário e cobre lançamentos imutáveis e revisões de contas, inclusive saldo inicial e arquivamento. A leitura percorre lotes do diário para permitir a reconstrução em um aparelho vazio. Para cada conta prevalece a maior revisão. Se aparelhos editarem offline a mesma revisão, o identificador da operação desempata de forma consistente. As duas revisões ficam no diário. Atualize os aparelhos do cofre antes de sincronizar, pois versões anteriores leem apenas lançamentos. Cada instância do servidor atende um titular. Edição e exclusão de lançamentos sincronizadas, cadastro de passkeys adicionais, revogação por aparelho, rotação de chave, exportação de backup portátil RSA-OAEP e automação em segundo plano são etapas posteriores. O SQLCipher usa AES, inclusive quando um futuro envelope de exportação utilizar RSA.
+Nesta versão a sincronização é iniciada pelo usuário e cobre lançamentos imutáveis, centros de custo e revisões de contas, inclusive saldo inicial e arquivamento. A leitura percorre lotes do diário para permitir a reconstrução em um aparelho vazio. Para cada conta prevalece a maior revisão. Se aparelhos editarem offline a mesma revisão, o identificador da operação desempata de forma consistente. As duas revisões ficam no diário. Atualize os aparelhos do cofre antes de sincronizar novos tipos de registro. Cada instância do servidor atende um titular. Edição e exclusão de lançamentos sincronizadas, cadastro de passkeys adicionais, revogação por aparelho, rotação de chave, exportação de backup portátil RSA-OAEP e automação em segundo plano são etapas posteriores. O SQLCipher usa AES, inclusive quando um futuro envelope de exportação utilizar RSA.
 
 ## Serviço e recuperação
 

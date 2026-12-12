@@ -56,7 +56,7 @@ class Vault {
       path,
       password: password,
       singleInstance: false,
-      version: 3,
+      version: 4,
       onConfigure: (db) async {
         final cipher = await db.rawQuery('PRAGMA cipher_version');
         if (cipher.isEmpty ||
@@ -88,10 +88,12 @@ class Vault {
         ''');
         await _createSyncTables(db);
         await _createAccountTables(db);
+        await _createCenterTables(db);
       },
       onUpgrade: (db, old, _) async {
         if (old < 2) await _createSyncTables(db);
         if (old < 3) await _createAccountTables(db);
+        if (old < 4) await _createCenterTables(db);
       },
     );
     return Vault._(database);
@@ -111,12 +113,31 @@ class Vault {
       )
     ''');
     final accounts = changes.map(_decodeAccountChange);
+    final centers = await tx.query(
+      'cost_centers',
+      orderBy: 'name COLLATE NOCASE, id',
+    );
     return Ledger(
       entries,
+      customCenters: centers.map(CostCenter.fromMap).toList(),
       accountChanges: {
         for (final change in accounts) change.account.id: change,
       },
     );
+  });
+
+  Future<void> saveCenter(CostCenter center) => _db.transaction((tx) async {
+    final names = await tx.query('cost_centers', columns: ['name']);
+    if ([
+      ...CostCenter.defaults.values,
+      ...names.map((row) => row['name'] as String),
+    ].any((name) => name.toLowerCase() == center.name.toLowerCase())) {
+      throw const FormatException(
+        'Já existe um centro de custo com esse nome.',
+      );
+    }
+    await tx.insert('cost_centers', {'id': center.id, 'name': center.name});
+    await tx.insert('center_outbox', {'id': center.id});
   });
 
   Future<void> saveAccount(FinanceAccount account, String? previous) =>
@@ -171,7 +192,7 @@ class Vault {
   Future<int> pending() async =>
       Sqflite.firstIntValue(
         await _db.rawQuery(
-          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox)',
+          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox) + (SELECT COUNT(*) FROM center_outbox)',
         ),
       ) ??
       0;
@@ -205,6 +226,15 @@ class Vault {
         id TEXT PRIMARY KEY NOT NULL REFERENCES account_changes(id)
       )
     ''');
+  }
+
+  static Future<void> _createCenterTables(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE TABLE cost_centers (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE center_outbox (id TEXT PRIMARY KEY NOT NULL REFERENCES cost_centers(id))',
+    );
   }
 
   static AccountChange _decodeAccountChange(Map<String, Object?> row) =>
@@ -244,12 +274,17 @@ class Vault {
       ORDER BY account_id, revision, id LIMIT 64
     ''');
     if (changes.length == 64) return changes.map(_decodeAccountChange).toList();
+    final centers = await tx.rawQuery(
+      'SELECT id, name FROM cost_centers JOIN center_outbox USING(id) ORDER BY id LIMIT ?',
+      [64 - changes.length],
+    );
     final entries = await tx.rawQuery(
       'SELECT movements.* FROM movements JOIN outbox USING(id) ORDER BY created_at, movements.id LIMIT ?',
-      [64 - changes.length],
+      [64 - changes.length - centers.length],
     );
     return [
       ...changes.map(_decodeAccountChange),
+      ...centers.map(CostCenter.fromMap),
       ...entries.map(Entry.fromMap),
     ];
   });
@@ -278,49 +313,69 @@ class Vault {
     for (final id in ids) {
       await tx.delete('outbox', where: 'id=?', whereArgs: [id]);
       await tx.delete('account_outbox', where: 'id=?', whereArgs: [id]);
+      await tx.delete('center_outbox', where: 'id=?', whereArgs: [id]);
     }
   });
 
-  Future<void> applyRemote(List<LedgerRecord> batch) =>
-      _db.transaction((tx) async {
-        for (final record in batch) {
-          if (record is AccountChange) {
-            final rows = await tx.query(
-              'account_changes',
-              columns: ['data'],
-              where: 'id=?',
-              whereArgs: [record.id],
-            );
-            if (rows.isEmpty) {
-              await _insertAccountChange(tx, record);
-            } else if (jsonEncode(_decodeAccountChange(rows.single).toMap()) !=
-                jsonEncode(record.toMap())) {
-              throw const FormatException('Conflito entre revisões de conta.');
-            }
-            await tx.delete(
-              'account_outbox',
-              where: 'id=?',
-              whereArgs: [record.id],
-            );
-            continue;
-          }
-          final entry = record as Entry;
-          final rows = await tx.query(
-            'movements',
-            where: 'id=?',
-            whereArgs: [entry.id],
-          );
-          if (rows.isEmpty) {
-            await tx.insert('movements', entry.toMap());
-          } else {
-            final existing = Entry.fromMap(rows.single);
-            if (jsonEncode(existing.toMap()) != jsonEncode(entry.toMap())) {
-              throw const FormatException(
-                'Conflito entre lançamentos. Nenhum valor foi sobrescrito.',
-              );
-            }
-          }
-          await tx.delete('outbox', where: 'id=?', whereArgs: [entry.id]);
+  Future<void> applyRemote(List<LedgerRecord> batch) => _db.transaction((
+    tx,
+  ) async {
+    for (final record in batch) {
+      if (record is CostCenter) {
+        final rows = await tx.query(
+          'cost_centers',
+          columns: ['name'],
+          where: 'id=?',
+          whereArgs: [record.id],
+        );
+        if (rows.isEmpty) {
+          await tx.insert('cost_centers', {
+            'id': record.id,
+            'name': record.name,
+          });
+        } else if (rows.single['name'] != record.name) {
+          throw const FormatException('Conflito entre centros de custo.');
         }
-      });
+        await tx.delete('center_outbox', where: 'id=?', whereArgs: [record.id]);
+        continue;
+      }
+      if (record is AccountChange) {
+        final rows = await tx.query(
+          'account_changes',
+          columns: ['data'],
+          where: 'id=?',
+          whereArgs: [record.id],
+        );
+        if (rows.isEmpty) {
+          await _insertAccountChange(tx, record);
+        } else if (jsonEncode(_decodeAccountChange(rows.single).toMap()) !=
+            jsonEncode(record.toMap())) {
+          throw const FormatException('Conflito entre revisões de conta.');
+        }
+        await tx.delete(
+          'account_outbox',
+          where: 'id=?',
+          whereArgs: [record.id],
+        );
+        continue;
+      }
+      final entry = record as Entry;
+      final rows = await tx.query(
+        'movements',
+        where: 'id=?',
+        whereArgs: [entry.id],
+      );
+      if (rows.isEmpty) {
+        await tx.insert('movements', entry.toMap());
+      } else {
+        final existing = Entry.fromMap(rows.single);
+        if (jsonEncode(existing.toMap()) != jsonEncode(entry.toMap())) {
+          throw const FormatException(
+            'Conflito entre lançamentos. Nenhum valor foi sobrescrito.',
+          );
+        }
+      }
+      await tx.delete('outbox', where: 'id=?', whereArgs: [entry.id]);
+    }
+  });
 }

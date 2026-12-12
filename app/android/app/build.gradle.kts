@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseKeystore = providers.environmentVariable("FIN_ANDROID_KEYSTORE_PATH").orNull
+
 android {
     namespace = "br.com.mypeer.financas"
     compileSdk = flutter.compileSdkVersion
@@ -15,8 +17,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "br.com.mypeer.financas"
+        manifestPlaceholders["finAppName"] = "MyPeer Finanças"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 30
@@ -29,8 +31,24 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("stableRelease") {
+                storeFile = file(releaseKeystore)
+                storePassword = providers.environmentVariable("FIN_ANDROID_STORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("FIN_ANDROID_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("FIN_ANDROID_KEY_PASSWORD").get()
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+            manifestPlaceholders["finAppName"] = "MyPeer Finanças Teste"
+        }
         release {
+            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("stableRelease")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

@@ -8,6 +8,21 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
+    'centro de custo customizado preserva a referência no envelope',
+    () async {
+      final key = parseRecoveryKey(generateRecoveryKey());
+      addTearDown(key.destroy);
+      final center = CostCenter(randomId(), 'Viagens em família');
+      final opened = await openRecord(await sealRecord(center, key), key);
+      expect(opened.toMap(), center.toMap());
+      expect(
+        Ledger([], customCenters: [opened as CostCenter]).centers[center.id],
+        center.name,
+      );
+    },
+  );
+
+  test(
     'revisões de conta chegam cifradas com o mesmo saldo e identificador',
     () async {
       final key = parseRecoveryKey(generateRecoveryKey());
