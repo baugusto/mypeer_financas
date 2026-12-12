@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,15 +49,15 @@ type ceremony struct {
 }
 
 type relay struct {
-	db                 *sql.DB
-	auth               *webauthn.WebAuthn
-	enrollment         []byte
-	mu                 sync.Mutex
-	challenges         map[string]ceremony
-	sessions           map[[32]byte]time.Time
-	androidFingerprint string
-	androidPackage     string
-	appleAppID         string
+	db                  *sql.DB
+	auth                *webauthn.WebAuthn
+	enrollment          []byte
+	mu                  sync.Mutex
+	challenges          map[string]ceremony
+	sessions            map[[32]byte]time.Time
+	androidFingerprints []string
+	androidPackage      string
+	appleAppID          string
 }
 
 func store(path string) (*sql.DB, error) {
@@ -130,12 +130,12 @@ func (s *relay) routes() http.Handler {
 	mux.HandleFunc("POST /v1/passkeys/login/verify", s.finish(false))
 	mux.HandleFunc("POST /v1/sync/push", s.authorize(s.push))
 	mux.HandleFunc("GET /v1/sync/pull", s.authorize(s.pull))
-	if s.androidFingerprint != "" {
+	if len(s.androidFingerprints) > 0 {
 		mux.HandleFunc("GET /.well-known/assetlinks.json", func(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, []any{map[string]any{
 				"relation": []string{"delegate_permission/common.get_login_creds"},
 				"target": map[string]any{"namespace": "android_app", "package_name": s.androidPackage,
-					"sha256_cert_fingerprints": []string{s.androidFingerprint}},
+					"sha256_cert_fingerprints": s.androidFingerprints},
 			}})
 		})
 	}
@@ -486,6 +486,30 @@ func problem(w http.ResponseWriter, status int, code string) {
 	reply(w, status, map[string]string{"error": code})
 }
 
+func androidCertificates(value string) (origins, fingerprints []string, err error) {
+	if value == "" {
+		return nil, nil, nil
+	}
+	for item := range strings.SplitSeq(value, ",") {
+		hash := strings.TrimSpace(item)
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(hash)
+		if len(hash) != 43 || err != nil || len(decoded) != sha256.Size {
+			return nil, nil, errors.New("invalid Android certificate hash")
+		}
+		origin := "android:apk-key-hash:" + hash
+		if slices.Contains(origins, origin) {
+			continue
+		}
+		origins = append(origins, origin)
+		segments := make([]string, len(decoded))
+		for i, b := range decoded {
+			segments[i] = fmt.Sprintf("%02X", b)
+		}
+		fingerprints = append(fingerprints, strings.Join(segments, ":"))
+	}
+	return origins, fingerprints, nil
+}
+
 func run() error {
 	path := os.Getenv("FIN_DB")
 	if path == "" {
@@ -526,7 +550,7 @@ func run() error {
 		RPID: host, RPDisplayName: "MyPeer Finanças", RPOrigins: []string{"https://" + host},
 		AuthenticatorSelection: protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired},
 	}
-	var androidFingerprint, appleAppID string
+	var appleAppID string
 	androidPackage := os.Getenv("FIN_ANDROID_PACKAGE_NAME")
 	switch androidPackage {
 	case "":
@@ -535,18 +559,11 @@ func run() error {
 	default:
 		return errors.New("invalid Android package name")
 	}
-	if hash := os.Getenv("FIN_ANDROID_CERT_HASH"); hash != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(hash)
-		if err != nil || len(decoded) != 32 {
-			return errors.New("invalid Android certificate hash")
-		}
-		config.RPOpaqueOrigins = []string{"android:apk-key-hash:" + hash}
-		segments := make([]string, len(decoded))
-		for i, b := range decoded {
-			segments[i] = strings.ToUpper(hex.EncodeToString([]byte{b}))
-		}
-		androidFingerprint = strings.Join(segments, ":")
+	androidOrigins, androidFingerprints, err := androidCertificates(os.Getenv("FIN_ANDROID_CERT_HASH"))
+	if err != nil {
+		return err
 	}
+	config.RPOpaqueOrigins = androidOrigins
 	if team := os.Getenv("FIN_APPLE_TEAM_ID"); team != "" {
 		if !regexp.MustCompile("^[A-Z0-9]{10}$").MatchString(team) {
 			return errors.New("invalid Apple team ID")
@@ -559,7 +576,7 @@ func run() error {
 	}
 	s := &relay{db: db, auth: wa, enrollment: enrollment,
 		challenges: make(map[string]ceremony), sessions: make(map[[32]byte]time.Time),
-		androidFingerprint: androidFingerprint, androidPackage: androidPackage, appleAppID: appleAppID}
+		androidFingerprints: androidFingerprints, androidPackage: androidPackage, appleAppID: appleAppID}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	server := &http.Server{Addr: ":8080", Handler: s.routes(),

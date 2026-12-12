@@ -16,14 +16,18 @@ import sys
 
 try:
     statements = json.load(sys.stdin)
-    fingerprint = base64.urlsafe_b64decode(sys.argv[2] + "=").hex(":").upper()
+    expected = {
+        base64.b64decode(item.strip() + "=", altchars=b"-_", validate=True).hex(":").upper()
+        for item in sys.argv[2].split(",")
+    }
+    found = set()
     for statement in statements:
         target = statement["target"]
         if (target["namespace"] == "android_app"
                 and target["package_name"] == sys.argv[1]
-                and fingerprint in target["sha256_cert_fingerprints"]
                 and "delegate_permission/common.get_login_creds" in statement["relation"]):
-            sys.exit(0)
+            found.update(target["sha256_cert_fingerprints"])
+    sys.exit(0 if expected == found else 1)
 except (KeyError, TypeError, ValueError):
     pass
 sys.exit(1)

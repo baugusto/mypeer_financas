@@ -40,7 +40,7 @@ A stack de Swarm, a checagem do endpoint e a ativação inicial estão no [guia 
 |---|---|
 | `FIN_DB` | Caminho absoluto do SQLite, por padrão `/data/relay.db`. |
 | `FIN_ENROLL_TOKEN_FILE` | Arquivo montado como segredo. Deve conter 32 bytes aleatórios codificados em base64url sem preenchimento. Necessário apenas para cadastrar a primeira passkey. |
-| `FIN_ANDROID_CERT_HASH` | SHA-256 do certificado de assinatura Android em base64url sem preenchimento. Valida a origem WebAuthn Android e habilita `/.well-known/assetlinks.json`. |
+| `FIN_ANDROID_CERT_HASH` | SHA-256 dos certificados de assinatura Android verificados, em base64url sem preenchimento e separados por vírgulas quando houver mais de um. Configura as origens WebAuthn e as associações do pacote Android. |
 | `FIN_ANDROID_PACKAGE_NAME` | Pacote associado a esse certificado. Aceita `br.com.mypeer.financas` por padrão, ou `br.com.mypeer.financas.preview` para o APK de teste já instalado. |
 | `FIN_APPLE_TEAM_ID` | Team ID Apple autorizado a assinar `br.com.mypeer.financas`. Habilita `/.well-known/apple-app-site-association`. |
 

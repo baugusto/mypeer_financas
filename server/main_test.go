@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +18,22 @@ import (
 )
 
 func TestAndroidAssetLinks(t *testing.T) {
+	first := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	second := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{255}, 32))
+	fingerprints := []string{strings.Repeat("00:", 31) + "00", strings.Repeat("FF:", 31) + "FF"}
+	origins, parsed, err := androidCertificates(first + ", " + second + "," + first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"android:apk-key-hash:" + first, "android:apk-key-hash:" + second}; !slices.Equal(origins, want) {
+		t.Fatalf("unexpected WebAuthn origins: %v", origins)
+	}
+	if !slices.Equal(parsed, fingerprints) {
+		t.Fatalf("unexpected certificate fingerprints: %v", parsed)
+	}
 	for _, packageName := range []string{"br.com.mypeer.financas", "br.com.mypeer.financas.preview"} {
 		t.Run(packageName, func(t *testing.T) {
-			fingerprint := strings.Repeat("00:", 31) + "FF"
-			s := &relay{androidFingerprint: fingerprint, androidPackage: packageName}
+			s := &relay{androidFingerprints: parsed, androidPackage: packageName}
 			w := httptest.NewRecorder()
 			s.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/assetlinks.json", nil))
 			var links []struct {
@@ -32,11 +46,25 @@ func TestAndroidAssetLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 			if w.Code != http.StatusOK || len(links) != 1 || links[0].Target.Package != packageName ||
-				len(links[0].Target.Fingerprints) != 1 || links[0].Target.Fingerprints[0] != fingerprint {
+				!slices.Equal(links[0].Target.Fingerprints, fingerprints) {
 				t.Fatalf("unexpected Android association: status=%d body=%s", w.Code, w.Body)
 			}
 		})
 	}
+	t.Run("single certificate", func(t *testing.T) {
+		origins, parsed, err := androidCertificates(first)
+		if err != nil || len(origins) != 1 || !slices.Equal(parsed, fingerprints[:1]) {
+			t.Fatalf("unexpected single-certificate association: %v, %v, %v", origins, parsed, err)
+		}
+	})
+	t.Run("invalid certificate lists fail closed", func(t *testing.T) {
+		for _, input := range []string{first + ",", first + ",*", first[:42] + "B"} {
+			origins, parsed, err := androidCertificates(input)
+			if err == nil || len(origins) != 0 || len(parsed) != 0 {
+				t.Fatalf("invalid certificate list accepted: %q", input)
+			}
+		}
+	})
 }
 
 func TestRelay(t *testing.T) {

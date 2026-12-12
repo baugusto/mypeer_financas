@@ -43,7 +43,7 @@ docker service logs --tail 30 mypeer-fin_sync
 
 Identifique o pacote e o SHA-256 do certificado do **APK instalado no Galaxy** antes de mudar de versão. O pacote de distribuição é `br.com.mypeer.financas`. O **MyPeer Finanças Teste** usa `br.com.mypeer.financas.preview`. Se o cofre já está na prévia, use a identidade dessa instalação e preserve o aplicativo até validar uma restauração.
 
-Configure `FIN_ANDROID_PACKAGE_NAME` e `FIN_ANDROID_CERT_HASH`. O hash esperado são os 32 bytes do SHA-256 codificados em Base64URL sem preenchimento. Use o certificado que assina o APK, disponível em `apksigner verify --print-certs`. O script aguarda a convergência do Swarm e, quando recebe um certificado Android, confirma o pacote e a impressão digital em `/.well-known/assetlinks.json` antes de informar sucesso.
+Configure `FIN_ANDROID_PACKAGE_NAME` e `FIN_ANDROID_CERT_HASH`. Cada hash contém os 32 bytes do SHA-256 codificados em Base64URL sem preenchimento. Use o certificado que assina o APK, disponível em `apksigner verify --print-certs`. Para associar mais de um certificado verificado do mesmo pacote durante uma migração, informe os hashes separados por vírgulas. O script aguarda a convergência do Swarm e confirma que o pacote publica todas as impressões digitais esperadas em `/.well-known/assetlinks.json`.
 
 Crie um código inicial aleatório e guarde-o em um local privado até concluir o cadastro. O arquivo deve conter 32 bytes aleatórios codificados em Base64URL sem preenchimento. Cadastre o arquivo como segredo `mypeer-fin-enroll` no Swarm. Em seguida, com as variáveis de identidade do APK configuradas, execute.
 
