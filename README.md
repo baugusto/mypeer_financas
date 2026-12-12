@@ -16,7 +16,9 @@ O repositório oferece o fluxo local de lançamentos, histórico, faturas, parce
 
 Use um dispositivo com bloqueio de tela configurado. O aplicativo mantém uma base SQLCipher por instalação, com chave protegida pelo sistema operacional.
 
-A arquitetura e os critérios de entrega estão em [docs/arquitetura.md](docs/arquitetura.md). Utilize dados sintéticos durante o desenvolvimento.
+O [GitHub Actions](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml) disponibiliza o artefato `mypeer-financas-android-debug` nos builds da branch `main`, por 14 dias. Use esse APK de desenvolvimento com dados sintéticos.
+
+A arquitetura e os critérios de entrega estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 Para testar o serviço:
 
