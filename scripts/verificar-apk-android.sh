@@ -17,9 +17,12 @@ if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! "$build" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 signing=$(apksigner verify --print-certs "$apk")
-actual=$(printf '%s\n' "$signing" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+actual=$(printf '%s\n' "$signing" |
+    awk '/^(Signer |V[0-9.]+ Signer).*certificate SHA-256 digest:/ {print $NF}' |
+    tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)
 if [[ "$actual" != "$expected" ]]; then
-    echo 'A assinatura do APK difere do certificado de distribuição.' >&2
+    printf 'O APK deve conter somente o certificado de distribuição %s. Certificados lidos: %s\n' \
+        "$expected" "${actual:-nenhum}" >&2
     exit 1
 fi
 
