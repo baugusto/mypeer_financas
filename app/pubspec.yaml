@@ -1,7 +1,7 @@
 name: financas
 description: Controle financeiro local para Android e iPhone.
 publish_to: none
-version: 0.3.4+7
+version: 0.3.5+8
 
 environment:
   sdk: ^3.14.0

@@ -4,7 +4,7 @@
 
 O MyPeer Finanças é um app de finanças pessoais para Android e iPhone. Ele grava os lançamentos primeiro no cofre do aparelho. A sincronização cifrada é opcional e usa um servidor que você pode hospedar.
 
-[Baixar APK de teste no GitHub Actions](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml) · [Arquitetura](docs/arquitetura.md) · [Contribuir](#contribua)
+[Compilações Android no GitHub Actions](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml) · [Arquitetura](docs/arquitetura.md) · [Contribuir](#contribua)
 
 ## Conheça o app
 
@@ -51,7 +51,7 @@ flutter test
 flutter run
 ```
 
-Para experimentar no Android, abra uma execução concluída de **Verificação** no GitHub Actions e baixe o artefato `mypeer-financas-android-debug`. A prévia aparece como **MyPeer Finanças Teste**, com um cofre separado, e pode ser instalada ao lado do app de distribuição. Use dados fictícios na prévia. [Ações do GitHub](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml)
+Para usar no Android, baixe `mypeer-financas-android-release` de uma execução manual concluída de **Verificação**. Use esse canal assinado para instalar atualizações por cima do app. Para testar no desenvolvimento, use `flutter run` com dados fictícios. [Ações do GitHub](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml)
 
 O serviço de sincronização usa Go, SQLite, Docker e passkeys. Uma instância atende um titular. Cada cofre pode ser usado offline sem configurar o serviço.
 
@@ -73,9 +73,23 @@ Usa o app ou quer ajudar a evoluí-lo? Temos espaço para sugestões de interfac
 <details>
 <summary>Distribuição Android para mantenedores</summary>
 
-O APK de distribuição usa `br.com.mypeer.financas`. Atualizações no mesmo cofre exigem a mesma chave de assinatura e um número de build crescente. A substituição de uma instalação antiga depende da chave com que ela foi assinada. Preserve qualquer instalação que contenha dados necessários.
+O APK de distribuição usa `br.com.mypeer.financas`. O CI verifica duas compilações com números de build consecutivos e o mesmo certificado. No canal de distribuição, mantenha a mesma chave e aumente o número de build no `app/pubspec.yaml`.
 
-Guarde a keystore fora do Git e configure os segredos no GitHub Actions.
+A prévia antiga usa `br.com.mypeer.financas.preview`. A distribuição pode coexistir com a prévia e começa com outro cofre. Preserve a prévia com os dados até confirmar que o histórico e os saldos foram restaurados. Uma atualização direta da prévia exige a chave usada para assiná-la.
+
+Para transferir o cofre da prévia, conclua a sincronização nela com a fila local zerada. Depois associe ao servidor o pacote de distribuição e o certificado verificado do APK assinado. Abra a distribuição, use a chave de recuperação e a passkey existentes e compare saldos, faturas e histórico com a prévia. [Configuração do servidor](docs/implantacao-srv01.md)
+
+### Configuração inicial
+
+No Mac do mantenedor, com GitHub CLI autenticado e `keytool` disponível, execute a partir da raiz deste repositório.
+
+```sh
+bash scripts/configurar-assinatura-android.sh
+```
+
+O script cria a chave cifrada em `~/.config/mypeer-financas/android-distribuicao.p12`, registra o certificado público, guarda as credenciais nos segredos do GitHub Actions e dispara a compilação. Guarde uma cópia segura da chave e da senha. Em futuras versões, execute **Verificação** na branch `main`. A automação só disponibiliza o APK quando o pacote, o build e o certificado conferem.
+
+Para configuração manual, use os segredos abaixo e a variável `FIN_ANDROID_CERT_SHA256` com o SHA-256 público do certificado.
 
 | Segredo | Valor |
 |---|---|
@@ -83,7 +97,5 @@ Guarde a keystore fora do Git e configure os segredos no GitHub Actions.
 | `FIN_ANDROID_STORE_PASSWORD` | Senha da keystore |
 | `FIN_ANDROID_KEY_ALIAS` | Alias da chave |
 | `FIN_ANDROID_KEY_PASSWORD` | Senha da chave |
-
-Configure a variável `FIN_ANDROID_CERT_SHA256` com o SHA-256 público do certificado. Execute manualmente **Verificação** na branch `main` para gerar `mypeer-financas-android-release`. A automação confere a assinatura antes de disponibilizar o APK.
 
 </details>
