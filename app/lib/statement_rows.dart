@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'import_csv.dart';
 import 'ledger.dart';
+
+const maxImportBytes = 2 * 1024 * 1024;
+const maxImportRows = 3000;
 
 String statementLabel(String text) {
   const accents = {
@@ -27,6 +29,44 @@ String statementLabel(String text) {
       .join()
       .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
       .trim();
+}
+
+Map<String, int>? statementColumns(Iterable<MapEntry<int, String>> cells) {
+  final columns = <String, int>{};
+  var duplicated = false;
+  for (final cell in cells) {
+    final column = switch (statementLabel(cell.value)) {
+      'data' || 'data do lancamento' || 'data da transacao' || 'date' => 'date',
+      'descricao' ||
+      'historico' ||
+      'lancamento' ||
+      'movimentacao' ||
+      'description' => 'detail',
+      'valor' ||
+      'valor r' ||
+      'valor brl' ||
+      'valor do lancamento' ||
+      'amount' => 'amount',
+      'credito' || 'credito r' || 'entrada' => 'credit',
+      'debito' || 'debito r' || 'saida' => 'debit',
+      _ => null,
+    };
+    if (column == null) continue;
+    duplicated |= columns.containsKey(column);
+    columns[column] = cell.key;
+  }
+  if (!columns.containsKey('date') ||
+      !columns.containsKey('detail') ||
+      !(columns.containsKey('amount') ||
+          (columns.containsKey('debit') && columns.containsKey('credit')))) {
+    return null;
+  }
+  if (duplicated) {
+    throw const FormatException(
+      'O extrato contém colunas de mesmo significado.',
+    );
+  }
+  return columns;
 }
 
 String statementDate(String raw, {String? year}) {
@@ -80,6 +120,15 @@ int statementAmount(String raw) {
   return sign < 0 ? -cents : cents;
 }
 
+int statementDebitCredit(String debit, String credit) {
+  final debitCents = debit.isEmpty ? 0 : statementAmount(debit).abs();
+  final creditCents = credit.isEmpty ? 0 : statementAmount(credit).abs();
+  if (debitCents != 0 && creditCents != 0) {
+    throw const FormatException('Débito e crédito preenchidos na mesma linha.');
+  }
+  return creditCents - debitCents;
+}
+
 class StatementRows {
   StatementRows(this.account);
 
@@ -87,12 +136,19 @@ class StatementRows {
   final entries = <Entry>[];
   final _occurrences = <String, int>{};
 
-  void add(String date, int cents, String description) {
+  void add(
+    String date,
+    int cents,
+    String description, {
+    bool preserveSpacing = false,
+  }) {
     if (cents == 0) return;
     if (entries.length >= maxImportRows) {
       throw const FormatException('O extrato excede 3.000 lançamentos.');
     }
-    final detail = description.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final detail = preserveSpacing
+        ? description.trim()
+        : description.trim().replaceAll(RegExp(r'\s+'), ' ');
     final signature = jsonEncode([account, date, cents, detail]);
     final number = _occurrences.update(
       signature,

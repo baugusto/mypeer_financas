@@ -69,6 +69,52 @@ List<int> textPdf() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('CSV aceita ordem variável, aspas, BOM e colunas de débito e crédito', () {
+    final entries = decodeCsv(
+      utf8.encode(
+        '\uFEFF"Histórico","Crédito","Data do lançamento","Débito","Saldo"\r\n'
+        '"Mercado, bairro",,21/12/2026,"1.234,50","500,00"\r\n'
+        'Salário,"3.000,00",22/12/2026,,"3.500,00"\r\n',
+      ),
+      'itau',
+    );
+    expect(entries.map((row) => row.cashDelta), [-123450, 300000]);
+    expect(entries.first.description, 'Mercado, bairro');
+    expect(entries.last.date, '2026-12-22');
+    expect(
+      () => decodeCsv(
+        utf8.encode('Data;Descrição;Débito;Crédito\n21/12/2026;Ambíguo;20;10'),
+        'itau',
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => decodeCsv(
+        utf8.encode('Data,Valor,Descrição\n21/12/2026,-10,50,Valor sem aspas'),
+        'itau',
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => decodeCsv(
+        utf8.encode(
+          'Data;Data da transação;Descrição;Valor\n21/12/2026;22/12/2026;Ambíguo;20',
+        ),
+        'itau',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('CSV já importado mantém o identificador e o espaçamento originais', () {
+    final result = decodeCsv(
+      utf8.encode('data;valor;descricao\n21/12/2026;-1234,50;Mercado  Bairro'),
+      'itau',
+    );
+    expect(result.single.id, 'b1887b212ff6e8d808561400ce2d0938');
+    expect(result.single.description, 'Mercado  Bairro');
+  });
+
   test('PDFium extrai e importa um PDF de texto completo', () async {
     final cache = await Directory.systemTemp.createTemp('fin_pdf_test');
     final previous = Pdfrx.cacheDirectoryPath;
@@ -122,6 +168,21 @@ void main() {
     expect(
       () =>
           inspectStatementPdf(utf8.encode('%PDF-1.7\n/OpenAction null\n%%EOF')),
+      throwsFormatException,
+    );
+  });
+
+  test('PDF com moeda explícita diferente de BRL é recusado', () {
+    expect(
+      () => decodeStatementPdfText([
+        'Data Histórico Valor (USD)\n21/12/2026 Compra 10,50',
+      ], 'itau'),
+      throwsFormatException,
+    );
+    expect(
+      () => decodeStatementPdfText([
+        'Data Histórico Valor\n21/12/2026 Compra EUR 10,50',
+      ], 'itau'),
       throwsFormatException,
     );
   });

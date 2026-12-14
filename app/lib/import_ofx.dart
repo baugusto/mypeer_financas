@@ -4,8 +4,8 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 import 'package:xml/xml.dart';
 
-import 'import_csv.dart';
 import 'ledger.dart';
+import 'statement_rows.dart';
 
 Future<List<Entry>> readOfx(List<int> bytes, String account) =>
     Isolate.run(() => decodeOfx(bytes, account));

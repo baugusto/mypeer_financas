@@ -14,15 +14,23 @@ O app Flutter roda em Android e iPhone. A conta de sincronização usa o RP ID `
 
 ## Importação local
 
-O seletor nativo lê o arquivo em memória com limites aplicados antes e durante a leitura. A extração é local e o limite é de 3.000 lançamentos. Os parsers trabalham fora da interface. Fórmulas, links e ações do documento ficam fora do fluxo de execução. A prévia é mostrada antes da gravação em uma transação.
+O seletor nativo lê o arquivo em memória com limites aplicados antes e durante a leitura. A extração é local e o limite é de 3.000 lançamentos. Os parsers trabalham fora da interface. Fórmulas, links e ações do documento ficam fora do fluxo de execução. A prévia mostra todos os lançamentos e os totais antes da gravação em uma transação.
 
-- **CSV**. UTF-8, cabeçalho `data;valor;descricao`, datas DD/MM/AAAA ou AAAA-MM-DD, valores negativos para saída e positivos para entrada. Escolha a conta antes de importar. Este é um perfil de extrato em reais, não um importador genérico de qualquer layout bancário.
+- **CSV**. UTF-8, ponto e vírgula ou vírgula, com Data, Descrição e Valor, ou Débito e Crédito. O cabeçalho aceita variações como Histórico e Data do lançamento. Os valores negativos representam saídas e os positivos, entradas. Se o separador for vírgula, use aspas em campos que também contêm vírgula. Escolha a conta antes de importar.
 - **OFX**. Extrato de conta corrente em reais, uma conta por arquivo, com FITID. São aceitos OFX legado e OFX em XML. O leitor rejeita DTDs e declarações de entidades. Créditos de cartão precisam de um adaptador próprio.
 - **XLSX**. Até 8 MB. Uma aba de extrato, com Data, Descrição ou Histórico, e Valor ou as colunas Débito e Crédito. Lê datas seriais do Excel. O leitor verifica o ZIP, limita a descompressão e bloqueia fórmulas nas colunas importadas, relacionamentos externos, macros e objetos incorporados.
 - **PDF**. Até 10 MB e 64 páginas. Extrato em reais com texto selecionável e linhas de data, descrição e valor. PDFium é usado somente para extrair texto. O pré-filtro rejeita conteúdo ativo identificado na estrutura do arquivo. PDFs escaneados exigem OCR, que está fora da versão atual.
 - CSV e OFX aceitam arquivos de até 2 MB. A identidade de linhas equivalentes é compartilhada entre CSV, XLSX e PDF. O OFX usa FITID. Revise a prévia quando o mesmo movimento já tiver sido registrado à mão ou aparecer com outra descrição.
 
 A fatura Itaú exige um adaptador próprio para reconciliar compras, adiantamentos e pagamentos. Os perfis atuais importam extratos de conta, em reais.
+
+### Avaliação de IA no aparelho
+
+Para PDFs escaneados e fotos, a primeira etapa proposta é OCR local com ML Kit Text Recognition no Android e Vision no iPhone. O OCR deve devolver o texto por linha e sua posição na página. O importador usa essas posições para distinguir os valores das transações da coluna de saldo, aplica as validações de data e sinal e abre a prévia. O modelo latino do ML Kit pode vir no APK. [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) · [Apple Vision](https://developer.apple.com/documentation/vision/recognizing-text-in-images)
+
+Para layouts que exigem interpretação, o Gemini Nano via AICore pode sugerir a correspondência das colunas e categorias. O Google lista o Galaxy Z Fold8 Ultra para acesso direto ao modelo. Confira `checkStatus()` e a variante disponível no aparelho antes de habilitar essa opção. A disponibilidade depende do sistema e do modelo instalado. [Dispositivos compatíveis](https://developers.google.com/ml-kit/genai) · [Disponibilidade do modelo](https://developers.google.com/ml-kit/genai/prompt/android/select-model)
+
+Os parsers atuais são a primeira opção para CSV, OFX, XLSX e PDF com texto. Qualquer saída de OCR ou do modelo entra como sugestão vinculada à linha de origem, com valores e datas verificáveis. Confira entradas, saídas e saldo informado pelo banco quando o extrato permitir reconciliação. Trate o texto do documento como dados e grave somente os registros confirmados. O processamento proposto é local.
 
 ## Sincronização cifrada
 

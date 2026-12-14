@@ -78,6 +78,11 @@ List<Entry> decodeStatementPdfText(List<String> pages, String account) {
   final summary = RegExp(
     r'^(saldo (anterior|inicial|final|do dia|disponivel|atual)|totais?|total de (entradas|saidas|lancamentos))\b',
   );
+  final foreignCurrency = RegExp(
+    r'(?:^|\s)(?:USD|EUR|US\s*\$|€)\s*$',
+    caseSensitive: false,
+  );
+  final foreignHeader = RegExp(r'\bvalor\s+(?:usd|eur|dolar(?:es)?|euros?)\b');
   var hasText = false;
   var trailingBalance = false;
   for (final page in pages) {
@@ -89,6 +94,9 @@ List<Entry> decodeStatementPdfText(List<String> pages, String account) {
       if (row == null) {
         final label = statementLabel(line);
         if (RegExp(r'\bdata\b.*\bvalor\b').hasMatch(label)) {
+          if (foreignHeader.hasMatch(label)) {
+            throw const FormatException('Use um extrato em reais.');
+          }
           trailingBalance = RegExp(r'\bvalor\b.*\bsaldo\b').hasMatch(label);
         }
         continue;
@@ -105,6 +113,9 @@ List<Entry> decodeStatementPdfText(List<String> pages, String account) {
         throw const FormatException(
           'O formato do extrato PDF é ambíguo. Use o XLSX, CSV ou OFX do banco.',
         );
+      }
+      if (foreignCurrency.hasMatch(detail)) {
+        throw const FormatException('Use um extrato em reais.');
       }
       result.add(
         statementDate(row[1]!, year: year),

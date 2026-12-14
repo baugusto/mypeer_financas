@@ -5,16 +5,20 @@ import 'package:financas/ledger.dart';
 import 'package:financas/storage.dart';
 import 'package:financas/sync.dart';
 import 'package:financas/wire.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _TestVault implements Vault {
+  _TestVault({this.accounts = const {}});
+
+  final Map<String, AccountChange> accounts;
   int remaining = 1, closes = 0;
   String? recoveredKey;
 
   @override
-  Future<Ledger> readLedger() async => Ledger([]);
+  Future<Ledger> readLedger() async => Ledger([], accountChanges: accounts);
 
   @override
   Future<void> close() async {
@@ -67,6 +71,74 @@ class _TestSyncClient implements SyncClient {
 }
 
 void main() {
+  testWidgets('seletor de extrato aguarda o desbloqueio no retorno', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final bank = FinanceAccount(
+      id: randomId(),
+      name: 'Conta para extrato',
+      kind: AccountKind.checking,
+    );
+    final vault = _TestVault(
+      accounts: {bank.id: AccountChange(randomId(), bank, 1)},
+    );
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final attempts = <Completer<bool>>[];
+    final picker = Completer<Object?>();
+    var pickerOpened = false;
+    const platform = MethodChannel('br.com.mypeer.financas/vault');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (call) {
+      expect(call.method, 'pickStatement');
+      pickerOpened = true;
+      return picker.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+
+    await tester.pumpWidget(
+      FinanceApp(
+        authenticate: () {
+          final pending = Completer<bool>();
+          attempts.add(pending);
+          return pending.future;
+        },
+        openVault: () async => vault,
+      ),
+    );
+    await tester.pump();
+    attempts.single.complete(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Histórico'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Importar extrato'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(bank.name).last);
+    await tester.pumpAndSettle();
+    expect(pickerOpened, isTrue);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    picker.complete(null);
+    await tester.pump();
+    expect(attempts, hasLength(1));
+    expect(find.text('Importar extrato'), findsNothing);
+
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(attempts, hasLength(2));
+    expect(find.text('Importar extrato'), findsNothing);
+    attempts.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Importar extrato'), findsOneWidget);
+    expect(vault.closes, 0);
+  });
+
   testWidgets(
     'abertura, retorno rápido e reabertura exigem autenticação nova',
     (tester) async {

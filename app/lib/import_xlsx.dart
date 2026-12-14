@@ -5,7 +5,6 @@ import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
-import 'import_csv.dart';
 import 'ledger.dart';
 import 'statement_rows.dart';
 
@@ -250,35 +249,9 @@ List<Entry>? _readSheet(
       );
     }
     if (headers == null) {
-      final found = <String, int>{};
-      for (final cell in cells.entries) {
-        final name = switch (statementLabel(cell.value.value)) {
-          'data' ||
-          'data do lancamento' ||
-          'data da transacao' ||
-          'date' => 'date',
-          'descricao' ||
-          'historico' ||
-          'lancamento' ||
-          'movimentacao' ||
-          'description' => 'detail',
-          'valor' ||
-          'valor r' ||
-          'valor brl' ||
-          'valor do lancamento' ||
-          'amount' => 'amount',
-          'credito' || 'credito r' || 'entrada' => 'credit',
-          'debito' || 'debito r' || 'saida' => 'debit',
-          _ => null,
-        };
-        if (name != null) found.putIfAbsent(name, () => cell.key);
-      }
-      if (found.containsKey('date') &&
-          found.containsKey('detail') &&
-          (found.containsKey('amount') ||
-              (found.containsKey('credit') && found.containsKey('debit')))) {
-        headers = found;
-      }
+      headers = statementColumns(
+        cells.entries.map((cell) => MapEntry(cell.key, cell.value.value)),
+      );
       continue;
     }
     if (cells.values.every((cell) => cell.value.isEmpty && !cell.formula)) {
@@ -308,18 +281,17 @@ List<Entry>? _readSheet(
     }
     final credit = cells[headers['credit']]?.value ?? '';
     final debit = cells[headers['debit']]?.value ?? '';
-    final creditCents = credit.isEmpty ? 0 : statementAmount(credit).abs();
-    final debitCents = debit.isEmpty ? 0 : statementAmount(debit).abs();
-    if (amount == null && creditCents != 0 && debitCents != 0) {
-      throw FormatException(
-        'Débito e crédito preenchidos na linha $index do XLSX.',
+    try {
+      result.add(
+        date,
+        amount == null
+            ? statementDebitCredit(debit, credit)
+            : statementAmount(amount),
+        detail,
       );
+    } on FormatException catch (error) {
+      throw FormatException('Linha $index do XLSX: ${error.message}');
     }
-    result.add(
-      date,
-      amount == null ? creditCents - debitCents : statementAmount(amount),
-      detail,
-    );
   }
   return headers == null ? null : result.entries;
 }

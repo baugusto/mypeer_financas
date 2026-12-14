@@ -1,11 +1,200 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:financas/finance_app.dart';
 import 'package:financas/ledger.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
+  testWidgets('data da compra acompanha a fatura até a escolha manual', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final now = DateTime.now();
+    final purchaseDay = DateTime(now.year, now.month - 2, 11);
+    final changedDay = DateTime(now.year, now.month - 1, 12);
+    final chosenInvoice = DateTime(now.year, now.month + 1, 1);
+    final entries = <Entry>[];
+    final card = FinanceAccount(
+      id: randomId(),
+      name: 'Cartão de teste',
+      kind: AccountKind.card,
+    );
+    final configured = AccountChange(randomId(), card, 1);
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(382, 820);
+    addTearDown(view.resetPhysicalSize);
+    addTearDown(view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async =>
+              Ledger(entries, accountChanges: {card.id: configured}),
+          save: (batch, {bool importing = false}) async {
+            entries.addAll(batch);
+            return batch.length;
+          },
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          onLock: () {},
+          onTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Novo lançamento'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Valor'), '100,00');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Número de parcelas'),
+      '3',
+    );
+
+    Future<void> select(String label, DateTime value) async {
+      final action = find.text(label);
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      final dialog = tester.element(find.byType(DatePickerDialog));
+      Navigator.of(dialog).pop(value);
+      await tester.pumpAndSettle();
+    }
+
+    final date = find.textContaining('Data: ');
+    final invoice = find.textContaining('Fatura: ');
+    await select(tester.widget<Text>(date).data!, purchaseDay);
+    expect(
+      tester.widget<Text>(invoice).data,
+      'Fatura: ${DateFormat('MMM yyyy', 'pt_BR').format(purchaseDay)}',
+    );
+    await select(tester.widget<Text>(invoice).data!, chosenInvoice);
+    final explicitLabel = tester.widget<Text>(invoice).data;
+    await select(tester.widget<Text>(date).data!, changedDay);
+    expect(tester.widget<Text>(invoice).data, explicitLabel);
+    await tester.tap(find.text('Registrar saída'));
+    await tester.pumpAndSettle();
+    expect(entries.single.invoice, monthKey(chosenInvoice));
+    expect(entries.single.date, dayKey(changedDay));
+    expect(entries.single.installments, 3);
+  });
+
+  testWidgets(
+    'leitura indisponível mostra uma tentativa segura de recarregar',
+    (tester) async {
+      await initializeDateFormatting('pt_BR');
+      var reads = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LedgerScreen(
+            load: () async {
+              if (++reads == 1) throw StateError('storage unavailable');
+              return Ledger([]);
+            },
+            save: (_, {bool importing = false}) async => 0,
+            saveAccount: (_, _) async {},
+            saveCenter: (_, _) async {},
+            onLock: () {},
+            onTheme: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Não foi possível ler o cofre.'), findsOneWidget);
+      expect(find.text('Saldo em conta'), findsNothing);
+      expect(find.text('Novo lançamento'), findsNothing);
+      await tester.tap(find.text('Tentar novamente'));
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+      expect(find.text('Saldo em conta'), findsOneWidget);
+    },
+  );
+
+  testWidgets('mostra o extrato inteiro e só grava após confirmar', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(382, 820);
+    addTearDown(view.resetDevicePixelRatio);
+    addTearDown(view.resetPhysicalSize);
+    final account = FinanceAccount(
+      id: randomId(),
+      name: 'Conta do banco',
+      kind: AccountKind.checking,
+    );
+    final change = AccountChange(randomId(), account, 1);
+    final entries = <Entry>[];
+    final csv = [
+      'Data;Descrição;Valor',
+      for (var index = 1; index <= 24; index++)
+        '21/12/2026;Linha $index;-15,00',
+    ].join('\n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async =>
+              Ledger(entries, accountChanges: {account.id: change}),
+          save: (batch, {bool importing = false}) async {
+            expect(importing, isTrue);
+            entries.addAll(batch);
+            return batch.length;
+          },
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          pickStatement: () async => {
+            'extension': 'csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          },
+          onLock: () {},
+          onTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Histórico'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Importar extrato'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(account.name).last);
+    await tester.pumpAndSettle();
+    final confirm = find.widgetWithText(FilledButton, 'Importar');
+    for (
+      var attempt = 0;
+      confirm.evaluate().isEmpty && attempt < 40;
+      attempt++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(confirm, findsOneWidget);
+    expect(
+      find.text('Entradas ${brl(0)} · Saídas ${brl(36000)}'),
+      findsOneWidget,
+    );
+    expect(entries, isEmpty);
+    await tester.dragUntilVisible(
+      find.text('Linha 24'),
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(ListView),
+      ),
+      const Offset(0, -260),
+    );
+    expect(find.text('Linha 24'), findsOneWidget);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(entries, hasLength(24));
+    expect(entries.fold(0, (sum, entry) => sum + entry.cashDelta), -36000);
+  });
+
   testWidgets(
     'Modo compacto e aberto preservam o lançamento e gravam uma vez',
     (tester) async {

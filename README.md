@@ -34,7 +34,7 @@ O saldo inicial e os ajustes corrigem a posição da conta e ficam fora dos tota
 
 | Formato | Perfil aceito |
 |---|---|
-| **CSV** | UTF-8, com as colunas `data;valor;descricao`. Use valores negativos para saídas. |
+| **CSV** | UTF-8, separado por ponto e vírgula ou vírgula. Use Data, Descrição e Valor com sinal, ou Débito e Crédito em colunas próprias. |
 | **OFX** | Extrato de conta em reais, com identificadores de transação. |
 | **XLSX** | Uma aba com Data, Descrição e Valor, ou com Débito e Crédito em colunas próprias. |
 | **PDF** | Extrato em reais com texto selecionável e linhas de data, descrição e valor. PDF escaneado exige OCR, fora da versão atual. |

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -11,6 +12,7 @@ import 'import_ofx.dart';
 import 'import_pdf.dart';
 import 'import_xlsx.dart';
 import 'ledger.dart';
+import 'statement_rows.dart';
 import 'storage.dart';
 import 'sync.dart';
 import 'sync_panel.dart';
@@ -192,7 +194,7 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
     if (!active && unlockOnReturn) requestUnlock();
   }
 
-  Future<void> resumeSync(Vault expectedVault) async {
+  Future<void> requireUnlocked(Vault expectedVault, String message) async {
     final generation = lockGeneration;
     if (await readyToShow(generation) && identical(vault, expectedVault)) {
       if (locked) await unlock(duringSystemFlow: true);
@@ -200,9 +202,26 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
         return;
       }
     }
-    throw const FormatException(
-      'Desbloqueie o cofre e toque em Sincronizar com passkey novamente.',
-    );
+    throw FormatException(message);
+  }
+
+  Future<Map<Object?, Object?>?> pickStatement(Vault expectedVault) async {
+    setSystemFlow(true);
+    try {
+      try {
+        return await const MethodChannel('br.com.mypeer.financas/vault')
+            .invokeMapMethod('pickStatement');
+      } finally {
+        if (mounted) {
+          await requireUnlocked(
+            expectedVault,
+            'Desbloqueie o cofre para tentar importar o extrato novamente.',
+          );
+        }
+      }
+    } finally {
+      setSystemFlow(false, unlockOnReturn: false);
+    }
   }
 
   @override
@@ -310,7 +329,10 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
                           Brightness.dark);
               theme = isDark ? ThemeMode.light : ThemeMode.dark;
             }),
-            onPick: setSystemFlow,
+            pickStatement: () async {
+              final opened = vault;
+              return opened == null ? null : pickStatement(opened);
+            },
             onSync: (pageContext) async {
               final opened = vault;
               if (opened == null) return false;
@@ -321,7 +343,10 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
                       vault: opened,
                       onSystemFlow: (active) =>
                           setSystemFlow(active, unlockOnReturn: false),
-                      onResume: () => resumeSync(opened),
+                      onResume: () => requireUnlocked(
+                        opened,
+                        'Desbloqueie o cofre para tentar sincronizar novamente.',
+                      ),
                       client: widget.createSyncClient?.call(),
                     ),
                   ) ??
@@ -340,7 +365,7 @@ class LedgerScreen extends StatefulWidget {
     required this.saveCenter,
     required this.onLock,
     required this.onTheme,
-    this.onPick,
+    this.pickStatement,
     this.onSync,
   });
 
@@ -349,7 +374,7 @@ class LedgerScreen extends StatefulWidget {
   final Future<void> Function(FinanceAccount, String?) saveAccount;
   final Future<void> Function(CostCenter, String?) saveCenter;
   final VoidCallback onLock, onTheme;
-  final ValueChanged<bool>? onPick;
+  final Future<Map<Object?, Object?>?> Function()? pickStatement;
   final Future<bool> Function(BuildContext)? onSync;
 
   @override
@@ -369,7 +394,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
   Money currency = Money.brl;
   String center = CostCenter.personal;
   Ledger ledger = Ledger([]);
-  bool editing = false, saving = false, loading = true;
+  bool editing = false, saving = false, loading = true, loadFailed = false;
+  bool invoiceMonthChosen = false;
   int section = 0;
 
   List<Entry> get entries => ledger.entries;
@@ -422,6 +448,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
         setState(() {
           ledger = latest;
           center = latest.costCenters.select(center);
+          if (!latest.accounts.containsKey(filter)) filter = null;
+          loadFailed = false;
           if (editing && type != Movement.settlement) {
             final methods = entryPayments;
             if (methods.isNotEmpty && !methods.contains(payment)) {
@@ -431,7 +459,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         });
       }
     } catch (_) {
-      if (mounted) notify('Não foi possível ler o cofre.');
+      if (mounted) setState(() => loadFailed = true);
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -622,6 +650,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       editing = true;
       date = DateTime.now();
       invoiceMonth = forInvoice ? month : DateTime(date.year, date.month);
+      invoiceMonthChosen = forInvoice;
       invoiceCard = forCard;
       type = forInvoice ? Movement.settlement : Movement.expense;
       payment = cashAccounts.isNotEmpty ? Payment.pix : Payment.card;
@@ -679,7 +708,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       await refresh();
       if (mounted) notify('Salvo neste aparelho.');
     } on FormatException catch (problem) {
-      notify(problem.message);
+      if (mounted) notify(problem.message);
     } catch (_) {
       if (mounted) notify('O lançamento não pôde ser salvo.');
     } finally {
@@ -714,14 +743,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
     if (!mounted || chosen == null) return;
     setState(() => saving = true);
     try {
-      Map<Object?, Object?>? file;
-      widget.onPick?.call(true);
-      try {
-        file = await const MethodChannel('br.com.mypeer.financas/vault')
-            .invokeMapMethod('pickStatement');
-      } finally {
-        widget.onPick?.call(false);
-      }
+      final file = await widget.pickStatement?.call();
       if (file == null || !mounted) return;
       final suffix = file['extension'] as String;
       final bytes = file['bytes'] as Uint8List;
@@ -745,11 +767,30 @@ class _LedgerScreenState extends State<LedgerScreen> {
         _ => readCsv(bytes, chosen.id),
       };
       if (!mounted) return;
-      final ids = entries.map((e) => e.id).toSet();
-      final newRows = rows.where((e) => !ids.contains(e.id)).toList();
+      final existing = {for (final entry in entries) entry.id: entry};
+      final newRows = <Entry>[];
+      for (final entry in rows) {
+        final previous = existing[entry.id];
+        if (previous == null) {
+          newRows.add(entry);
+        } else if (previous.date != entry.date ||
+            previous.cashDelta != entry.cashDelta) {
+          throw const FormatException(
+            'O extrato mudou a data ou o valor de um lançamento já importado. Confira os arquivos.',
+          );
+        }
+      }
       if (newRows.isEmpty) {
         notify('Este extrato já foi importado.');
         return;
+      }
+      var credits = 0, debits = 0;
+      for (final row in newRows) {
+        if (row.isCredit) {
+          credits += row.amountBrl;
+        } else {
+          debits += row.amountBrl;
+        }
       }
       final confirmed = await showDialog<bool>(
         context: context,
@@ -760,31 +801,32 @@ class _LedgerScreenState extends State<LedgerScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  '${rows.length - newRows.length} registro(s) já importado(s). Confira a prévia.',
-                ),
+                Text('Entradas ${brl(credits)} · Saídas ${brl(debits)}'),
+                if (rows.length != newRows.length)
+                  Text(
+                    '${rows.length - newRows.length} registro(s) já importado(s).',
+                  ),
                 const SizedBox(height: 8),
                 Flexible(
-                  child: ListView(
+                  child: ListView.builder(
                     shrinkWrap: true,
-                    children: newRows
-                        .take(20)
-                        .map(
-                          (e) => ListTile(
-                            title: Text(
-                              e.description.isEmpty
-                                  ? e.type.label
-                                  : e.description,
-                            ),
-                            subtitle: Text(e.date),
-                            trailing: Text(brl(e.cashDelta)),
-                          ),
-                        )
-                        .toList(),
+                    itemCount: newRows.length,
+                    itemBuilder: (context, index) {
+                      final entry = newRows[index];
+                      return ListTile(
+                        title: Text(
+                          entry.description.isEmpty
+                              ? entry.type.label
+                              : entry.description,
+                        ),
+                        subtitle: Text(
+                          DateFormat('dd/MM/yyyy').format(exactDay(entry.date)),
+                        ),
+                        trailing: Text(brl(entry.cashDelta)),
+                      );
+                    },
                   ),
                 ),
-                if (newRows.length > 20)
-                  const Text('A prévia mostra os primeiros 20 lançamentos.'),
               ],
             ),
           ),
@@ -841,8 +883,12 @@ class _LedgerScreenState extends State<LedgerScreen> {
       setState(() {
         if (invoice) {
           invoiceMonth = DateTime(value.year, value.month);
+          invoiceMonthChosen = true;
         } else {
           date = value;
+          if (!invoiceMonthChosen) {
+            invoiceMonth = DateTime(value.year, value.month);
+          }
         }
       });
     }
@@ -886,7 +932,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
               : null,
           title: Text(editing && !wide ? 'Novo lançamento' : 'MyPeer Finanças'),
           actions: [
-            if (widget.onSync != null && !editing)
+            if (widget.onSync != null && !editing && !loading && !loadFailed)
               IconButton(
                 tooltip: 'Sincronização',
                 icon: const Icon(Icons.sync),
@@ -913,6 +959,26 @@ class _LedgerScreenState extends State<LedgerScreen> {
           top: false,
           child: loading
               ? const Center(child: CircularProgressIndicator())
+              : loadFailed
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Não foi possível ler o cofre.'),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: () async {
+                            setState(() => loading = true);
+                            await refresh();
+                          },
+                          child: const Text('Tentar novamente'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               : wide
               ? Row(
                   children: [
@@ -970,7 +1036,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                   ],
                 ),
         ),
-        bottomNavigationBar: wide || editing
+        bottomNavigationBar: wide || editing || loading || loadFailed
             ? null
             : NavigationBar(
                 selectedIndex: section,
@@ -1301,41 +1367,51 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
   }
 
-  Widget history() => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      TextField(
-        controller: search,
-        onChanged: (_) => setState(() {}),
-        decoration: const InputDecoration(
-          prefixIcon: Icon(Icons.search),
-          labelText: 'Buscar descrição',
-        ),
-      ),
-      const SizedBox(height: 8),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: saving ? null : importStatement,
-          icon: const Icon(Icons.file_open),
-          label: const Text('Importar extrato'),
-        ),
-      ),
-      Text(
-        'CSV, OFX, XLSX ou PDF com texto',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      const SizedBox(height: 8),
-      ...rows(
-        entries.where(
-          (e) =>
-              e.date.startsWith(monthKey(month)) &&
-              (filter == null || filter == e.account) &&
-              e.description.toLowerCase().contains(search.text.toLowerCase()),
-        ),
-      ),
-    ],
-  );
+  Widget history() {
+    final key = monthKey(month);
+    final query = search.text.trim().toLowerCase();
+    final matches = entries
+        .where(
+          (entry) =>
+              entry.date.startsWith(key) &&
+              (filter == null || filter == entry.account) &&
+              entry.description.toLowerCase().contains(query),
+        )
+        .toList(growable: false);
+    return ListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: 1 + max(1, matches.length),
+      itemBuilder: (context, index) {
+        if (index != 0) {
+          return matches.isEmpty ? emptyEntries : entryTile(matches[index - 1]);
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: search,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                labelText: 'Buscar descrição',
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: saving ? null : importStatement,
+              icon: const Icon(Icons.file_open),
+              label: const Text('Importar extrato'),
+            ),
+            Text(
+              'CSV, OFX, XLSX ou PDF com texto',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+          ],
+        );
+      },
+    );
+  }
 
   Widget accountOverview(bool wide) {
     final today = DateTime.now();
@@ -1532,49 +1608,47 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
   }
 
-  List<Widget> rows(Iterable<Entry> data) {
-    if (data.isEmpty) {
-      return [
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 14),
-          child: Text('Nenhum lançamento no período.'),
-        ),
-      ];
-    }
-    return data
-        .map(
-          (e) => ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 5),
-            leading: Icon(
-              e.payment == Payment.card
-                  ? Icons.credit_card
-                  : isAdjustment(e.type)
-                  ? Icons.balance
-                  : e.isCredit
-                  ? Icons.south_west
-                  : Icons.north_east,
-            ),
-            title: Text(
-              e.description.isEmpty ? e.type.label : e.description,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              [
-                if (section == 3)
-                  DateFormat('dd/MM', 'pt_BR').format(exactDay(e.date)),
-                isAdjustment(e.type) ? e.type.label : e.payment.label,
-                accountLabel(section == 2 ? e.cardAccount : e.account),
-                if (!isAdjustment(e.type) && section != 3)
-                  ledger.costCenters.nameOf(e.center),
-              ].join(' · '),
-            ),
-            trailing: Text(
-              '${e.isCredit ? '+' : '−'}${brl(section == 2 && e.payment == Payment.card ? e.invoiceDelta(monthKey(month)).abs() : e.amountBrl)}',
-            ),
-          ),
-        )
-        .toList();
+  static const emptyEntries = Padding(
+    padding: EdgeInsets.symmetric(vertical: 14),
+    child: Text('Nenhum lançamento no período.'),
+  );
+
+  List<Widget> rows(Iterable<Entry> data) =>
+      data.isEmpty ? [emptyEntries] : data.map(entryTile).toList();
+
+  Widget entryTile(Entry entry) {
+    final cardView = section == 2;
+    final value = cardView && entry.payment == Payment.card
+        ? entry.invoiceDelta(monthKey(month)).abs()
+        : entry.amountBrl;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 5),
+      leading: Icon(
+        entry.payment == Payment.card
+            ? Icons.credit_card
+            : isAdjustment(entry.type)
+            ? Icons.balance
+            : entry.isCredit
+            ? Icons.south_west
+            : Icons.north_east,
+      ),
+      title: Text(
+        entry.description.isEmpty ? entry.type.label : entry.description,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        [
+          if (section != 0)
+            DateFormat('dd/MM', 'pt_BR').format(exactDay(entry.date)),
+          isAdjustment(entry.type) ? entry.type.label : entry.payment.label,
+          accountLabel(cardView ? entry.cardAccount : entry.account),
+          if (!isAdjustment(entry.type) && section != 3)
+            ledger.costCenters.nameOf(entry.center),
+        ].join(' · '),
+      ),
+      trailing: Text('${entry.isCredit ? '+' : '−'}${brl(value)}'),
+    );
   }
 
   String accountLabel(String id) =>
