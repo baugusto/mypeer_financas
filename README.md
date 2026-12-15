@@ -81,7 +81,7 @@ Para transferir o cofre da prévia, conclua a sincronização nela com a fila lo
 
 ### Configuração inicial
 
-No Mac do mantenedor, com GitHub CLI autenticado e `keytool` disponível, execute a partir da raiz deste repositório.
+Com GitHub CLI autenticado e OpenSSL disponível, execute a partir da raiz deste repositório. No Android, o Termux fornece o comando `openssl` pelo pacote `openssl-tool`.
 
 ```sh
 bash scripts/configurar-assinatura-android.sh

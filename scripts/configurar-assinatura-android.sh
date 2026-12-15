@@ -19,7 +19,7 @@ fail() {
     exit 1
 }
 
-for tool in gh keytool openssl; do
+for tool in gh openssl; do
     command -v "$tool" >/dev/null || fail "Instale $tool antes de configurar a assinatura."
 done
 gh auth status --hostname github.com || fail 'Autentique o GitHub CLI com gh auth login.'
@@ -67,15 +67,26 @@ if [[ ! -e "$keystore" ]]; then
     unset confirmation
     temp_key_dir=$(mktemp -d "$key_dir/.assinatura.XXXXXX")
     trap 'rm -rf -- "$temp_key_dir"' EXIT
-    keytool -genkeypair -keystore "$temp_key_dir/android.p12" -storetype PKCS12 \
-        -storepass:env FIN_ANDROID_STORE_PASSWORD -alias "$key_alias" -keyalg RSA \
-        -keysize 4096 -validity 10000 -dname 'CN=MyPeer Financas'
+    openssl req -new -x509 -newkey rsa:4096 -sha256 -days 10000 \
+        -config /dev/null -subj '/CN=MyPeer Financas' \
+        -keyout "$temp_key_dir/key.pem" -out "$temp_key_dir/cert.pem" \
+        -passout env:FIN_ANDROID_STORE_PASSWORD
+    openssl pkcs12 -export -name "$key_alias" \
+        -inkey "$temp_key_dir/key.pem" -in "$temp_key_dir/cert.pem" \
+        -passin env:FIN_ANDROID_STORE_PASSWORD -passout env:FIN_ANDROID_STORE_PASSWORD \
+        -keypbe AES-256-CBC -certpbe AES-256-CBC -macalg SHA256 \
+        -out "$temp_key_dir/android.p12"
     # A execução concorrente deve preservar a primeira chave que foi gerada.
     ln "$temp_key_dir/android.p12" "$keystore" || fail 'Já existe uma chave. Execute novamente para reutilizá-la.'
 fi
 
-fingerprint=$(keytool -exportcert -keystore "$keystore" -storetype PKCS12 \
-    -storepass:env FIN_ANDROID_STORE_PASSWORD -alias "$key_alias" |
+certificate=$(openssl pkcs12 -in "$keystore" -clcerts -nokeys \
+    -passin env:FIN_ANDROID_STORE_PASSWORD) || fail 'Confira a senha da chave de distribuição.'
+if [[ $(printf '%s\n' "$certificate" | grep -cFx -- '-----BEGIN CERTIFICATE-----') != 1 ]] ||
+    ! printf '%s\n' "$certificate" | grep -Eq "^[[:space:]]*friendlyName: $key_alias$"; then
+    fail "A chave de distribuição deve conter um único certificado com o alias $key_alias."
+fi
+fingerprint=$(printf '%s\n' "$certificate" | openssl x509 -outform DER |
     openssl dgst -sha256 | awk '{print $NF}')
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || fail 'Não foi possível ler o certificado.'
 if [[ -n "$pinned" && "$fingerprint" != "$pinned" ]]; then
