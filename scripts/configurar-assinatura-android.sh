@@ -76,8 +76,15 @@ if [[ ! -e "$keystore" ]]; then
         -passin env:FIN_ANDROID_STORE_PASSWORD -passout env:FIN_ANDROID_STORE_PASSWORD \
         -keypbe AES-256-CBC -certpbe AES-256-CBC -macalg SHA256 \
         -out "$temp_key_dir/android.p12"
-    # A execução concorrente deve preservar a primeira chave que foi gerada.
-    ln "$temp_key_dir/android.p12" "$keystore" || fail 'Já existe uma chave. Execute novamente para reutilizá-la.'
+    # O temporário e o destino ficam no mesmo diretório de assinatura.
+    # A renomeação sem sobrescrita também funciona onde hard links são restritos.
+    if ! mv -n -- "$temp_key_dir/android.p12" "$keystore" ||
+        [[ -e "$temp_key_dir/android.p12" ]]; then
+        if [[ -e "$keystore" || -L "$keystore" ]]; then
+            fail 'Já existe uma chave. Execute novamente para reutilizá-la.'
+        fi
+        fail "Não foi possível guardar a chave de distribuição em $keystore."
+    fi
 fi
 
 certificate=$(openssl pkcs12 -in "$keystore" -clcerts -nokeys \
