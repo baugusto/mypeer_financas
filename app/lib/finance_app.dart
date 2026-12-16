@@ -7,6 +7,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'account_settings.dart';
+import 'category_settings.dart';
 import 'import_csv.dart';
 import 'import_ofx.dart';
 import 'import_pdf.dart';
@@ -315,6 +316,8 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
         : LedgerScreen(
             load: vault!.readLedger,
             save: vault!.saveAll,
+            saveEntry: vault!.saveEntry,
+            saveCategory: vault!.saveCategory,
             saveAccount: vault!.saveAccount,
             saveCenter: vault!.saveCenter,
             onLock: lock,
@@ -361,6 +364,8 @@ class LedgerScreen extends StatefulWidget {
     super.key,
     required this.load,
     required this.save,
+    required this.saveEntry,
+    required this.saveCategory,
     required this.saveAccount,
     required this.saveCenter,
     required this.onLock,
@@ -371,6 +376,8 @@ class LedgerScreen extends StatefulWidget {
 
   final Future<Ledger> Function() load;
   final Future<int> Function(List<Entry>, {bool importing}) save;
+  final Future<void> Function(Entry, String?) saveEntry;
+  final Future<void> Function(EntryCategory) saveCategory;
   final Future<void> Function(FinanceAccount, String?) saveAccount;
   final Future<void> Function(CostCenter, String?) saveCenter;
   final VoidCallback onLock, onTheme;
@@ -389,6 +396,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
   final search = TextEditingController();
   late DateTime month, date, invoiceMonth;
   String? filter, account, card, accountFilter, invoiceCard;
+  String? category, historyCenter;
+  DateTimeRange? historyRange;
+  bool editingRate = false;
   Movement type = Movement.expense;
   Payment payment = Payment.pix;
   Money currency = Money.brl;
@@ -502,6 +512,18 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
     if (!mounted || result == null) return null;
     return await storeAccount(result, existing) ? result : null;
+  }
+
+  Future<void> manageCategories() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CategorySettings(
+          categories: ledger.categories,
+          save: widget.saveCategory,
+        ),
+      ),
+    );
+    if (mounted) await refresh();
   }
 
   Future<void> editCenter(CostCenter? current) async {
@@ -644,7 +666,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
     }
     amount.clear();
     detail.clear();
-    fx.clear();
+    final defaults = ledger.entryDefaults;
+    final openingCurrency = forInvoice ? Money.brl : defaults.currency;
+    setRate(openingCurrency);
     parts.text = '1';
     setState(() {
       editing = true;
@@ -658,7 +682,10 @@ class _LedgerScreenState extends State<LedgerScreen> {
           ledger.accounts[account]?.kind == AccountKind.debitCard) {
         payment = Payment.debit;
       }
-      currency = Money.brl;
+      currency = openingCurrency;
+      editingRate = currency != Money.brl && fx.text.isEmpty;
+      center = ledger.costCenters.select(defaults.center);
+      category = null;
       if (forInvoice) {
         account = selectedAccount(cashAccounts, forCard)?.id;
         final due = ledger.invoice(forCard, monthKey(month)).outstanding;
@@ -687,7 +714,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
         currency: currency,
         center: center,
         amount: decimalUnits(amount.text, 2),
-        fx: currency == Money.brl ? 1000000 : decimalUnits(fx.text, 6),
+        fx: currency == Money.brl ? fxUnit : decimalUnits(fx.text, 6),
         description: detail.text,
         invoice: payment == Payment.card || type == Movement.settlement
             ? monthKey(invoiceMonth)
@@ -697,7 +724,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
             : 1,
       );
       setState(() => saving = true);
-      await widget.save([entry]);
+      await widget.saveEntry(entry, category);
       if (!mounted) return;
       setState(() {
         editing = false;
@@ -918,6 +945,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
           onAdjustment: adjustBalance,
           onEditCenter: editCenter,
           onRemoveCenter: removeCenter,
+          onCategories: manageCategories,
         ),
         _ => summary(wide),
       };
@@ -1000,13 +1028,27 @@ class _LedgerScreenState extends State<LedgerScreen> {
                     Expanded(
                       child: Column(
                         children: [
-                          if (section < 3) toolbar(wide: true),
+                          if (section < 3 && !(section == 1 && editing))
+                            toolbar(wide: true),
                           Expanded(
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Expanded(child: page),
-                                if (editing) Expanded(child: entryForm()),
+                                if (editing)
+                                  Expanded(
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          left: BorderSide(
+                                            color: Theme.of(context)
+                                                .dividerColor,
+                                          ),
+                                        ),
+                                      ),
+                                      child: entryForm(wide: true),
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
@@ -1016,7 +1058,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                   ],
                 )
               : editing
-              ? entryForm()
+              ? entryForm(wide: false)
               : Column(
                   children: [
                     if (section < 3) toolbar(wide: false),
@@ -1061,22 +1103,23 @@ class _LedgerScreenState extends State<LedgerScreen> {
       crossAxisAlignment: WrapCrossAlignment.center,
       alignment: WrapAlignment.spaceBetween,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip: 'Mês anterior',
-              onPressed: () => shift(-1),
-              icon: const Icon(Icons.chevron_left),
-            ),
-            Text(DateFormat('MMM yyyy', 'pt_BR').format(month)),
-            IconButton(
-              tooltip: 'Próximo mês',
-              onPressed: () => shift(1),
-              icon: const Icon(Icons.chevron_right),
-            ),
-          ],
-        ),
+        if (section != 1 || historyRange == null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Mês anterior',
+                onPressed: () => shift(-1),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Text(DateFormat('MMM yyyy', 'pt_BR').format(month)),
+              IconButton(
+                tooltip: 'Próximo mês',
+                onPressed: () => shift(1),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
         if (section != 2 && accounts.isNotEmpty)
           SizedBox(
             width: 162,
@@ -1367,17 +1410,53 @@ class _LedgerScreenState extends State<LedgerScreen> {
     );
   }
 
+  Future<void> pickHistoryRange() async {
+    final previous = historyRange;
+    final selected = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100, 12, 31),
+      initialDateRange: previous,
+    );
+    if (mounted && selected != null) {
+      setState(() => historyRange = selected);
+    }
+  }
+
   Widget history() {
+    final theme = Theme.of(context);
     final key = monthKey(month);
+    final range = historyRange;
+    final start = range == null ? null : dayKey(range.start);
+    final end = range == null ? null : dayKey(range.end);
+    final shortDate = DateFormat('dd/MM/yy', 'pt_BR');
     final query = search.text.trim().toLowerCase();
     final matches = entries
-        .where(
-          (entry) =>
-              entry.date.startsWith(key) &&
+        .where((entry) {
+          final withinPeriod = start == null || end == null
+              ? entry.date.startsWith(key)
+              : entry.date.compareTo(start) >= 0 &&
+                    entry.date.compareTo(end) <= 0;
+          return withinPeriod &&
               (filter == null || filter == entry.account) &&
-              entry.description.toLowerCase().contains(query),
-        )
+              (historyCenter == null || historyCenter == entry.center) &&
+              entry.description.toLowerCase().contains(query);
+        })
         .toList(growable: false);
+    final expenses = matches.where((entry) => entry.type == Movement.expense);
+    final total = expenses.fold(0, (sum, entry) => sum + entry.amountBrl);
+    final currencies = expenses.map((entry) => entry.currency).toSet();
+    final foreignCurrency =
+        currencies.length == 1 && !currencies.contains(Money.brl)
+        ? currencies.single
+        : null;
+    final foreignTotal = foreignCurrency == null
+        ? null
+        : _money(
+            expenses.fold(0, (sum, entry) => sum + entry.amount),
+            foreignCurrency,
+          );
+    final centers = ledger.costCenters.registered.values.toList();
     return ListView.builder(
       padding: const EdgeInsets.all(16),
       itemCount: 1 + max(1, matches.length),
@@ -1388,6 +1467,81 @@ class _LedgerScreenState extends State<LedgerScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('Histórico de lançamentos', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              key: ValueKey(historyCenter),
+              initialValue: centers.any((item) => item.id == historyCenter)
+                  ? historyCenter
+                  : '',
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Centro de custo'),
+              items: [
+                const DropdownMenuItem(
+                  value: '',
+                  child: Text('Todos os centros'),
+                ),
+                for (final item in centers)
+                  DropdownMenuItem(
+                    value: item.id,
+                    child: Text(
+                      item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: saving
+                  ? null
+                  : (value) => setState(
+                      () => historyCenter = value == '' ? null : value,
+                    ),
+            ),
+            Wrap(
+              spacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton.icon(
+                  onPressed: saving ? null : pickHistoryRange,
+                  icon: const Icon(Icons.date_range_outlined),
+                  label: Text(
+                    range == null
+                        ? 'Selecionar período'
+                        : '${shortDate.format(range.start)} – ${shortDate.format(range.end)}',
+                  ),
+                ),
+                if (range != null)
+                  IconButton(
+                    tooltip: 'Voltar ao mês selecionado',
+                    onPressed: () => setState(() => historyRange = null),
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
+            SizedBox(
+              width: double.infinity,
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Gasto no período'),
+                      Text(brl(total), style: theme.textTheme.headlineSmall),
+                      Text(
+                        [
+                          if (foreignTotal != null) foreignTotal,
+                          expenses.length == 1
+                              ? '1 despesa'
+                              : '${expenses.length} despesas',
+                        ].join(' · '),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: search,
               onChanged: (_) => setState(() {}),
@@ -1404,7 +1558,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
             ),
             Text(
               'CSV, OFX, XLSX ou PDF com texto',
-              style: Theme.of(context).textTheme.bodySmall,
+              style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
           ],
@@ -1621,10 +1775,18 @@ class _LedgerScreenState extends State<LedgerScreen> {
     final value = cardView && entry.payment == Payment.card
         ? entry.invoiceDelta(monthKey(month)).abs()
         : entry.amountBrl;
+    final category = ledger.categoryFor(entry);
+    final showOriginal = section == 1 && entry.currency != Money.brl;
+    final title = entry.description.isNotEmpty
+        ? entry.description
+        : category?.name ?? entry.type.label;
+    final sign = entry.isCredit ? '+' : '−';
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 5),
       leading: Icon(
-        entry.payment == Payment.card
+        category != null && section == 1
+            ? categoryIcon(category.id)
+            : entry.payment == Payment.card
             ? Icons.credit_card
             : isAdjustment(entry.type)
             ? Icons.balance
@@ -1632,22 +1794,28 @@ class _LedgerScreenState extends State<LedgerScreen> {
             ? Icons.south_west
             : Icons.north_east,
       ),
-      title: Text(
-        entry.description.isEmpty ? entry.type.label : entry.description,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         [
           if (section != 0)
             DateFormat('dd/MM', 'pt_BR').format(exactDay(entry.date)),
+          if (category != null && entry.description.isNotEmpty) category.name,
           isAdjustment(entry.type) ? entry.type.label : entry.payment.label,
           accountLabel(cardView ? entry.cardAccount : entry.account),
           if (!isAdjustment(entry.type) && section != 3)
             ledger.costCenters.nameOf(entry.center),
         ].join(' · '),
       ),
-      trailing: Text('${entry.isCredit ? '+' : '−'}${brl(value)}'),
+      trailing: showOriginal
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text('$sign${_money(entry.amount, entry.currency)}'),
+                Text(brl(value), style: Theme.of(context).textTheme.bodySmall),
+              ],
+            )
+          : Text('$sign${brl(value)}'),
     );
   }
 
@@ -1705,190 +1873,457 @@ class _LedgerScreenState extends State<LedgerScreen> {
           },
   );
 
-  Widget entryForm() => Column(
-    children: [
-      Expanded(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  static String currencySymbol(Money money) => switch (money) {
+    Money.brl => r'R$',
+    Money.eur => '€',
+    Money.usd => r'US$',
+  };
+
+  static String _money(int cents, Money money) => NumberFormat.currency(
+    locale: 'pt_BR',
+    symbol: currencySymbol(money),
+  ).format(cents / 100);
+
+  String formatRate(int rate) => (NumberFormat(
+    '0.00####',
+    'pt_BR',
+  )..turnOffGrouping()).format(rate / fxUnit);
+
+  void setRate(Money selected) {
+    final remembered = ledger.entryDefaults.rates[selected];
+    fx.text = remembered == null ? '' : formatRate(remembered);
+  }
+
+  void selectCurrency(Money selected) {
+    if (selected == currency) return;
+    setState(() {
+      currency = selected;
+      setRate(selected);
+      editingRate = selected != Money.brl && fx.text.isEmpty;
+    });
+  }
+
+  int? get equivalentInBrl {
+    if (currency == Money.brl) return null;
+    try {
+      final cents = decimalUnits(amount.text, 2);
+      final rate = decimalUnits(fx.text, 6);
+      if (cents < 1 || cents > maxAmount || rate < 1 || rate > maxFx)
+        return null;
+      return convertToBrl(cents, rate);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<void> editPayment() async {
+    var method = payment;
+    var selection = selectedAccount(entryAccounts, account)?.id;
+    final result = await showDialog<(Payment, String)>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (_, change) {
+          final options = method == Payment.card
+              ? creditAccounts
+              : cashAccounts;
+          final selected = selectedAccount(options, selection);
+          return AlertDialog(
+            title: const Text('Pagamento'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Flexible(
-                  child: Text(
-                    type == Movement.settlement
-                        ? 'Pagamento de fatura'
-                        : 'Novo lançamento',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: saving
-                      ? null
-                      : () => setState(() => editing = false),
-                  icon: const Icon(Icons.close),
-                  label: const Text('Fechar'),
+                choice('Forma de pagamento', method, entryPayments, (value) {
+                  change(() => method = value);
+                }),
+                const SizedBox(height: 12),
+                accountChoice(
+                  'Conta',
+                  selected,
+                  options,
+                  (value) => change(() => selection = value),
                 ),
               ],
             ),
-            if (type != Movement.settlement)
-              SegmentedButton<Movement>(
-                segments: const [
-                  ButtonSegment(value: Movement.expense, label: Text('Saída')),
-                  ButtonSegment(value: Movement.income, label: Text('Entrada')),
-                ],
-                selected: {type},
-                onSelectionChanged: saving
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: selected == null
                     ? null
-                    : (s) => setState(() => type = s.single),
+                    : () => Navigator.pop(dialog, (method, selected.id)),
+                child: const Text('Confirmar'),
               ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: amount,
-              enabled: !saving,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              maxLength: 13,
-              style: Theme.of(context).textTheme.headlineSmall,
-              decoration: InputDecoration(
-                labelText: 'Valor',
-                suffixText: currency.label,
-                counterText: '',
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      payment = result.$1;
+      account = result.$2;
+    });
+  }
+
+  Widget paymentField() {
+    final resource = selectedAccount(entryAccounts, account);
+    final method = payment == Payment.debit ? 'Débito' : payment.label;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: saving || entryPayments.isEmpty ? null : editPayment,
+      child: InputDecorator(
+        decoration: const InputDecoration(labelText: 'Pagamento'),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                resource == null ? 'Escolher' : '$method · ${resource.name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            const SizedBox(height: 10),
-            if (type != Movement.settlement) ...[
-              if (entryPayments.isNotEmpty)
-                choice(
-                  'Pagamento',
-                  payment,
-                  entryPayments,
-                  (p) => setState(() => payment = p),
-                )
-              else
-                const Text(
-                  'Cadastre ou reative uma conta para concluir o lançamento.',
-                ),
-              const SizedBox(height: 10),
-            ],
-            Row(
+            const Icon(Icons.expand_more, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget centerField() => DropdownButtonFormField<String>(
+    key: ValueKey(center),
+    initialValue: center,
+    isExpanded: true,
+    decoration: const InputDecoration(labelText: 'Centro de custo'),
+    items: ledger.costCenters.active.values.map((item) {
+      return DropdownMenuItem(
+        value: item.id,
+        child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      );
+    }).toList(),
+    onChanged: saving
+        ? null
+        : (value) {
+            if (value != null) setState(() => center = value);
+          },
+  );
+
+  Widget amountCard(bool isSettlement) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            child: Row(
               children: [
                 Expanded(
-                  child: accountChoice(
-                    type == Movement.settlement ? 'Pagar com' : 'Conta',
-                    selectedAccount(entryAccounts, account),
-                    entryAccounts,
-                    (a) => setState(() => account = a),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey(center),
-                    initialValue: center,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Centro de custo',
+                  child: TextField(
+                    controller: amount,
+                    enabled: !saving,
+                    onChanged: (_) => setState(() {}),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
                     ),
-                    items: ledger.costCenters.active.values
-                        .map(
-                          (item) => DropdownMenuItem(
-                            value: item.id,
-                            child: Text(
-                              item.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: saving
-                        ? null
-                        : (value) {
-                            if (value != null) setState(() => center = value);
-                          },
+                    maxLength: 13,
+                    style: theme.textTheme.headlineMedium,
+                    decoration: InputDecoration(
+                      labelText: 'Valor',
+                      prefixText: '${currencySymbol(currency)} ',
+                      hintText: '0,00',
+                      counterText: '',
+                      filled: false,
+                      border: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                    ),
                   ),
                 ),
+                if (!isSettlement)
+                  PopupMenuButton<Money>(
+                    tooltip: 'Moeda',
+                    enabled: !saving,
+                    initialValue: currency,
+                    onSelected: selectCurrency,
+                    itemBuilder: (_) => [
+                      for (final item in Money.values)
+                        PopupMenuItem(value: item, child: Text(item.label)),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(currency.label),
+                          const Icon(Icons.expand_more, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
               ],
             ),
-            const SizedBox(height: 10),
-            if (type != Movement.settlement) ...[
-              choice(
-                'Moeda',
-                currency,
-                Money.values,
-                (m) => setState(() => currency = m),
+          ),
+          if (currency != Money.brl) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: editingRate
+                  ? TextField(
+                      controller: fx,
+                      enabled: !saving,
+                      onChanged: (_) => setState(() {}),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      maxLength: 16,
+                      decoration: InputDecoration(
+                        labelText: 'Câmbio em reais por 1 ${currency.label}',
+                        counterText: '',
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Último câmbio · ${currencySymbol(currency)} 1 = R\$ ${fx.text}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: saving
+                              ? null
+                              : () => setState(() => editingRate = true),
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          label: const Text('Editar'),
+                        ),
+                      ],
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget categoryChoices() {
+    final theme = Theme.of(context);
+    final categories = ledger.activeCategories;
+    if (categories.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Categoria (opcional)', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 6),
+        LayoutBuilder(
+          builder: (_, constraints) {
+            const spacing = 6.0;
+            final width = constraints.maxWidth;
+            final tileWidth = width < 278 ? width : (width - spacing) / 2;
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: [
+                for (final item in categories)
+                  SizedBox(
+                    width: tileWidth,
+                    child: ChoiceChip(
+                      label: Text(
+                        item.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      avatar: Icon(
+                        category == item.id
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        size: 18,
+                      ),
+                      showCheckmark: false,
+                      selected: category == item.id,
+                      onSelected: saving
+                          ? null
+                          : (chosen) => setState(
+                              () => category = chosen ? item.id : null,
+                            ),
+                      side: BorderSide(
+                        color: category == item.id
+                            ? theme.colorScheme.primary
+                            : theme.dividerColor,
+                      ),
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget entryForm({required bool wide}) {
+    final isSettlement = type == Movement.settlement;
+    final converted = equivalentInBrl;
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            children: [
+              if (wide || isSettlement)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        isSettlement
+                            ? 'Pagamento de fatura'
+                            : 'Novo lançamento',
+                        style: theme.textTheme.titleLarge,
+                      ),
+                    ),
+                    if (wide)
+                      IconButton(
+                        onPressed: saving
+                            ? null
+                            : () => setState(() => editing = false),
+                        tooltip: 'Fechar',
+                        icon: const Icon(Icons.close),
+                      ),
+                  ],
+                ),
+              if (!isSettlement) ...[
+                SegmentedButton<Movement>(
+                  segments: const [
+                    ButtonSegment(
+                      value: Movement.expense,
+                      label: Text('Saída'),
+                      icon: Icon(Icons.north_east),
+                    ),
+                    ButtonSegment(
+                      value: Movement.income,
+                      label: Text('Entrada'),
+                      icon: Icon(Icons.south_west),
+                    ),
+                  ],
+                  selected: {type},
+                  showSelectedIcon: false,
+                  onSelectionChanged: saving
+                      ? null
+                      : (values) => setState(() => type = values.single),
+                ),
+                const SizedBox(height: 10),
+              ],
+              amountCard(isSettlement),
+              const SizedBox(height: 10),
+              LayoutBuilder(
+                builder: (_, constraints) {
+                  final paymentControl = isSettlement
+                      ? accountChoice(
+                          'Pagar com',
+                          selectedAccount(entryAccounts, account),
+                          entryAccounts,
+                          (a) => setState(() => account = a),
+                        )
+                      : paymentField();
+                  return constraints.maxWidth < 300
+                      ? Column(
+                          children: [
+                            centerField(),
+                            const SizedBox(height: 8),
+                            paymentControl,
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            Expanded(child: centerField()),
+                            const SizedBox(width: 8),
+                            Expanded(child: paymentControl),
+                          ],
+                        );
+                },
               ),
-              if (currency != Money.brl) ...[
+              if (!isSettlement) ...[
+                const SizedBox(height: 13),
+                categoryChoices(),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: detail,
+                enabled: !saving,
+                maxLength: maxDescription,
+                decoration: const InputDecoration(
+                  labelText: 'Descrição (opcional)',
+                  counterText: '',
+                ),
+              ),
+              if (payment == Payment.card && type == Movement.expense) ...[
                 const SizedBox(height: 10),
                 TextField(
-                  controller: fx,
+                  controller: parts,
                   enabled: !saving,
-                  maxLength: 16,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: 'Câmbio em reais por 1 ${currency.label}',
+                  maxLength: 2,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Número de parcelas',
                     counterText: '',
                   ),
                 ),
               ],
-            ],
-            if (payment == Payment.card && type == Movement.expense) ...[
-              const SizedBox(height: 10),
-              TextField(
-                controller: parts,
-                enabled: !saving,
-                maxLength: 2,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Número de parcelas',
-                  counterText: '',
-                ),
+              Wrap(
+                children: [
+                  TextButton.icon(
+                    onPressed: saving ? null : () => pickDate(),
+                    icon: const Icon(Icons.calendar_today),
+                    label: Text(
+                      'Data: ${DateFormat('dd/MM/yyyy').format(date)}',
+                    ),
+                  ),
+                  if (payment == Payment.card || isSettlement)
+                    TextButton.icon(
+                      onPressed: saving ? null : () => pickDate(invoice: true),
+                      icon: const Icon(Icons.credit_card),
+                      label: Text(
+                        'Fatura: ${DateFormat('MMM yyyy', 'pt_BR').format(invoiceMonth)}',
+                      ),
+                    ),
+                ],
               ),
             ],
-            TextButton.icon(
-              onPressed: saving ? null : () => pickDate(),
-              icon: const Icon(Icons.calendar_today),
-              label: Text('Data: ${DateFormat('dd/MM/yyyy').format(date)}'),
-            ),
-            if (payment == Payment.card || type == Movement.settlement)
-              TextButton.icon(
-                onPressed: saving ? null : () => pickDate(invoice: true),
-                icon: const Icon(Icons.credit_card),
-                label: Text(
-                  'Fatura: ${DateFormat('MMM yyyy', 'pt_BR').format(invoiceMonth)}',
-                ),
-              ),
-            TextField(
-              controller: detail,
-              enabled: !saving,
-              maxLength: maxDescription,
-              decoration: const InputDecoration(
-                labelText: 'Descrição (opcional)',
-                counterText: '',
-              ),
-            ),
-          ],
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: saving || entryAccounts.isEmpty ? null : record,
-            icon: const Icon(Icons.check),
-            label: Text(
-              saving ? 'Salvando…' : 'Registrar ${type.label.toLowerCase()}',
-            ),
           ),
         ),
-      ),
-    ],
-  );
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (converted != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const Expanded(child: Text('Equivalente em reais')),
+                      Text(brl(converted), style: theme.textTheme.titleMedium),
+                    ],
+                  ),
+                ),
+              FilledButton.icon(
+                onPressed: saving || entryAccounts.isEmpty ? null : record,
+                icon: const Icon(Icons.check),
+                label: Text(
+                  saving
+                      ? 'Salvando…'
+                      : 'Registrar ${type.label.toLowerCase()}',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class TrendPainter extends CustomPainter {

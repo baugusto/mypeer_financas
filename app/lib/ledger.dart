@@ -67,6 +67,8 @@ extension Labels on Enum {
 }
 
 const maxAmount = 99999999999;
+const fxUnit = 1000000;
+const maxFx = 1000000000;
 const maxDescription = 240;
 const maxAccountName = 45;
 const legacyAccountNames = {
@@ -90,6 +92,11 @@ String dayKey(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 String monthKey(DateTime date) => DateFormat('yyyy-MM').format(date);
 String brl(int cents) =>
     NumberFormat.currency(locale: 'pt_BR', symbol: r'R$').format(cents / 100);
+
+int convertToBrl(int amount, int fx) =>
+    ((BigInt.from(amount) * BigInt.from(fx) + BigInt.from(fxUnit ~/ 2)) ~/
+            BigInt.from(fxUnit))
+        .toInt();
 
 double? monthlyVariation(int current, int previous) {
   if (previous == 0) return current == 0 ? 0 : null;
@@ -260,6 +267,47 @@ class CenterCatalog {
   }
 }
 
+const maxActiveCategories = 5;
+const maxCategoryName = 28;
+
+class EntryCategory {
+  EntryCategory(this.id, String name, {this.archived = false})
+    : name = name.trim() {
+    if (this.name.isEmpty ||
+        this.name.runes.length > maxCategoryName ||
+        RegExp(r'[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]')
+            .hasMatch(this.name)) {
+      throw const FormatException('Informe um nome de categoria válido.');
+    }
+  }
+
+  static final initial = List<EntryCategory>.unmodifiable([
+    EntryCategory('food', 'Alimentação'),
+    EntryCategory('transport', 'Transporte'),
+    EntryCategory('lodging', 'Hospedagem'),
+    EntryCategory('activities', 'Passeios'),
+    EntryCategory('other', 'Outros'),
+  ]);
+
+  final String id, name;
+  final bool archived;
+
+  EntryCategory withArchived(bool value) =>
+      EntryCategory(id, name, archived: value);
+}
+
+class EntryDefaults {
+  const EntryDefaults({
+    this.center = CostCenter.personal,
+    this.currency = Money.brl,
+    this.rates = const {},
+  });
+
+  final String center;
+  final Money currency;
+  final Map<Money, int> rates;
+}
+
 class FinanceAccount {
   FinanceAccount({
     required this.id,
@@ -371,8 +419,8 @@ class Entry implements LedgerRecord {
         amount < 1 ||
         amount > maxAmount ||
         fx < 1 ||
-        fx > 1000000000 ||
-        (currency == Money.brl && fx != 1000000) ||
+        fx > maxFx ||
+        (currency == Money.brl && fx != fxUnit) ||
         this.description.runes.length > maxDescription ||
         _controlCharacters.hasMatch(this.description) ||
         (isAdjustment(type) != (payment == Payment.balance)) ||
@@ -411,10 +459,7 @@ class Entry implements LedgerRecord {
   final String center;
   final int amount, fx, installments;
 
-  int get amountBrl =>
-      ((BigInt.from(amount) * BigInt.from(fx) + BigInt.from(500000)) ~/
-              BigInt.from(1000000))
-          .toInt();
+  int get amountBrl => convertToBrl(amount, fx);
 
   bool get isCredit => type == Movement.income || type == Movement.adjustmentIn;
 
@@ -487,7 +532,11 @@ class Ledger {
     this.entries, {
     this.accountChanges = const {},
     CenterCatalog? costCenters,
-  }) : accounts = {
+    List<EntryCategory>? categories,
+    this.entryCategoryIds = const {},
+    this.entryDefaults = const EntryDefaults(),
+  }) : categories = categories ?? EntryCategory.initial,
+       accounts = {
          for (final change in accountChanges.values)
            change.account.id: change.account,
        },
@@ -513,6 +562,17 @@ class Ledger {
   final Map<String, AccountChange> accountChanges;
   final Map<String, FinanceAccount> accounts;
   final CenterCatalog costCenters;
+  final List<EntryCategory> categories;
+  final Map<String, String> entryCategoryIds;
+  final EntryDefaults entryDefaults;
+
+  Iterable<EntryCategory> get activeCategories =>
+      categories.where((category) => !category.archived);
+
+  EntryCategory? categoryFor(Entry entry) {
+    final id = entryCategoryIds[entry.id];
+    return categories.where((category) => category.id == id).firstOrNull;
+  }
 
   int balance(String month, {String? account}) {
     final first = exactDay('$month-01');

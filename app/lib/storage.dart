@@ -12,6 +12,8 @@ import 'wire.dart';
 class Vault {
   Vault._(this._db);
 
+  static const _schemaVersion = 6;
+
   static const _keyName = 'fin_sqlcipher_v1';
   static const _platform = MethodChannel('br.com.mypeer.financas/vault');
   static const _secure = FlutterSecureStorage(
@@ -56,7 +58,7 @@ class Vault {
       path,
       password: password,
       singleInstance: false,
-      version: 5,
+      version: _schemaVersion,
       onConfigure: (db) async {
         final cipher = await db.rawQuery('PRAGMA cipher_version');
         if (cipher.isEmpty ||
@@ -69,36 +71,38 @@ class Vault {
         await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA synchronous = FULL');
       },
-      onCreate: (db, _) async {
-        await db.execute('''
-          CREATE TABLE movements (
-            id TEXT PRIMARY KEY NOT NULL, date TEXT NOT NULL, description TEXT NOT NULL,
-            invoice TEXT, type TEXT NOT NULL, payment TEXT NOT NULL, currency TEXT NOT NULL,
-            account TEXT NOT NULL, center TEXT NOT NULL, amount INTEGER NOT NULL
-              CHECK (amount > 0), fx INTEGER NOT NULL CHECK (fx > 0),
-            installments INTEGER NOT NULL CHECK (installments BETWEEN 1 AND 48)
-          )
-        ''');
-        await db.execute('CREATE INDEX movements_date ON movements(date)');
-        await db.execute('''
-          CREATE TABLE outbox (
-            id TEXT PRIMARY KEY NOT NULL REFERENCES movements(id),
-            created_at INTEGER NOT NULL
-          )
-        ''');
-        await _createSyncTables(db);
-        await _createAccountTables(db);
-        await _createCenterTables(db);
-        await _createCenterChanges(db);
-      },
-      onUpgrade: (db, old, _) async {
-        if (old < 2) await _createSyncTables(db);
-        if (old < 3) await _createAccountTables(db);
-        if (old < 4) await _createCenterTables(db);
-        if (old < 5) await _createCenterChanges(db);
-      },
+      onCreate: _createSchema,
+      onUpgrade: _upgradeSchema,
     );
     return Vault._(database);
+  }
+
+  static Future<void> _createSchema(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE movements (
+        id TEXT PRIMARY KEY NOT NULL, date TEXT NOT NULL, description TEXT NOT NULL,
+        invoice TEXT, type TEXT NOT NULL, payment TEXT NOT NULL, currency TEXT NOT NULL,
+        account TEXT NOT NULL, center TEXT NOT NULL, amount INTEGER NOT NULL
+          CHECK (amount > 0), fx INTEGER NOT NULL CHECK (fx > 0),
+        installments INTEGER NOT NULL CHECK (installments BETWEEN 1 AND 48)
+      )
+    ''');
+    await db.execute('CREATE INDEX movements_date ON movements(date)');
+    await db.execute('''
+      CREATE TABLE outbox (
+        id TEXT PRIMARY KEY NOT NULL REFERENCES movements(id),
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    await _upgradeSchema(db, 1, version);
+  }
+
+  static Future<void> _upgradeSchema(Database db, int old, int version) async {
+    if (old < 2 && version >= 2) await _createSyncTables(db);
+    if (old < 3 && version >= 3) await _createAccountTables(db);
+    if (old < 4 && version >= 4) await _createCenterTables(db);
+    if (old < 5 && version >= 5) await _createCenterChanges(db);
+    if (old < 6 && version >= 6) await _createEntryOptions(db);
   }
 
   Future<Ledger> readLedger() => _db.transaction((tx) async {
@@ -118,6 +122,12 @@ class Vault {
     return Ledger(
       entries,
       costCenters: await _readCenters(tx),
+      categories: await _readCategories(tx),
+      entryCategoryIds: {
+        for (final row in await tx.query('movement_categories'))
+          row['movement_id'] as String: row['category_id'] as String,
+      },
+      entryDefaults: await _readEntryDefaults(tx),
       accountChanges: {
         for (final change in accounts) change.account.id: change,
       },
@@ -196,15 +206,182 @@ class Vault {
             );
             if (exists.isNotEmpty) continue;
           }
-          await tx.insert('movements', entry.toMap());
-          await tx.insert('outbox', {
-            'id': entry.id,
-            'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
-          });
+          await _insertMovement(tx, entry);
           count++;
         }
         return count;
       });
+
+  Future<void> saveEntry(Entry entry, String? categoryId) =>
+      _db.transaction((tx) async {
+        await _insertMovement(tx, entry);
+        if (entry.type != Movement.income && entry.type != Movement.expense) {
+          return;
+        }
+        if (categoryId != null) {
+          final rows = await tx.query(
+            'entry_categories',
+            columns: ['id'],
+            where: 'id = ? AND archived = 0',
+            whereArgs: [categoryId],
+          );
+          if (rows.isEmpty) {
+            throw const FormatException('Escolha uma categoria ativa.');
+          }
+          await tx.insert('movement_categories', {
+            'movement_id': entry.id,
+            'category_id': categoryId,
+          });
+        }
+        await _rememberEntry(tx, entry.center, entry.currency, entry.fx);
+      });
+
+  static Future<void> _insertMovement(DatabaseExecutor tx, Entry entry) async {
+    await tx.insert('movements', entry.toMap());
+    await tx.insert('outbox', {
+      'id': entry.id,
+      'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<void> saveCategory(EntryCategory category) => _db.transaction((
+    tx,
+  ) async {
+    final active = (await _readCategories(tx))
+        .where((item) => !item.archived && item.id != category.id);
+    if (!category.archived && active.length >= maxActiveCategories) {
+      throw const FormatException('Arquive uma categoria para liberar espaço.');
+    }
+    if (!category.archived &&
+        active.any(
+          (item) => item.name.toLowerCase() == category.name.toLowerCase(),
+        )) {
+      throw const FormatException(
+        'Já existe uma categoria ativa com esse nome.',
+      );
+    }
+    final values = {
+      'name': category.name,
+      'archived': category.archived ? 1 : 0,
+    };
+    final updated = await tx.update(
+      'entry_categories',
+      values,
+      where: 'id = ?',
+      whereArgs: [category.id],
+    );
+    if (updated == 0) {
+      await tx.insert('entry_categories', {'id': category.id, ...values});
+    }
+  });
+
+  static Future<List<EntryCategory>> _readCategories(
+    DatabaseExecutor db,
+  ) async => (await db.query('entry_categories', orderBy: 'rowid'))
+      .map((row) {
+        return EntryCategory(
+          row['id'] as String,
+          row['name'] as String,
+          archived: row['archived'] == 1,
+        );
+      })
+      .toList(growable: false);
+
+  static Future<EntryDefaults> _readEntryDefaults(DatabaseExecutor db) async {
+    final values = {
+      for (final row in await db.query('entry_defaults'))
+        row['key'] as String: row['value'] as String,
+    };
+    return EntryDefaults(
+      center: values['center'] ?? CostCenter.personal,
+      currency: Money.values.asNameMap()[values['currency']] ?? Money.brl,
+      rates: {
+        for (final currency in Money.values)
+          if (int.tryParse(values['fx_${currency.name}'] ?? '')
+              case final int fx)
+            currency: fx,
+      },
+    );
+  }
+
+  static Future<void> _putEntryDefault(
+    DatabaseExecutor db,
+    String key,
+    String value,
+  ) async {
+    await db.insert('entry_defaults', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<void> _rememberEntry(
+    DatabaseExecutor db,
+    String center,
+    Money currency,
+    int fx,
+  ) async {
+    await _putEntryDefault(db, 'center', center);
+    await _putEntryDefault(db, 'currency', currency.name);
+    if (currency != Money.brl) {
+      await _putEntryDefault(db, 'fx_${currency.name}', fx.toString());
+    }
+  }
+
+  static Future<void> _createEntryOptions(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE entry_categories (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        archived INTEGER NOT NULL CHECK (archived IN (0, 1))
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE movement_categories (
+        movement_id TEXT PRIMARY KEY NOT NULL REFERENCES movements(id),
+        category_id TEXT NOT NULL REFERENCES entry_categories(id)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE entry_defaults (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)
+    ''');
+    for (final item in EntryCategory.initial) {
+      await db.insert('entry_categories', {
+        'id': item.id,
+        'name': item.name,
+        'archived': 0,
+      });
+    }
+    // Old vaults have no explicit defaults, so seed them from saved movements.
+    const manualTypes = "type IN ('income', 'expense')";
+    final latest = (await db.query(
+      'movements',
+      columns: ['center', 'currency'],
+      where: manualTypes,
+      orderBy: 'rowid DESC',
+      limit: 1,
+    )).firstOrNull;
+    if (latest == null) return;
+    await _putEntryDefault(db, 'center', latest['center'] as String);
+    await _putEntryDefault(db, 'currency', latest['currency'] as String);
+    for (final currency in Money.values.where((item) => item != Money.brl)) {
+      final recent = (await db.query(
+        'movements',
+        columns: ['fx'],
+        where: '$manualTypes AND currency = ?',
+        whereArgs: [currency.name],
+        orderBy: 'rowid DESC',
+        limit: 1,
+      )).firstOrNull;
+      if (recent != null) {
+        await _putEntryDefault(
+          db,
+          'fx_${currency.name}',
+          recent['fx'].toString(),
+        );
+      }
+    }
+  }
 
   Future<int> pending() async =>
       Sqflite.firstIntValue(
