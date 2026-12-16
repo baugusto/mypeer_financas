@@ -1530,7 +1530,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                       Text(brl(total), style: theme.textTheme.headlineSmall),
                       Text(
                         [
-                          if (foreignTotal != null) foreignTotal,
+                          ?foreignTotal,
                           expenses.length == 1
                               ? '1 despesa'
                               : '${expenses.length} despesas',
@@ -1908,8 +1908,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
     try {
       final cents = decimalUnits(amount.text, 2);
       final rate = decimalUnits(fx.text, 6);
-      if (cents < 1 || cents > maxAmount || rate < 1 || rate > maxFx)
+      if (cents < 1 || cents > maxAmount || rate < 1 || rate > maxFx) {
         return null;
+      }
       return convertToBrl(cents, rate);
     } on FormatException {
       return null;
