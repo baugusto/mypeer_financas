@@ -10,6 +10,107 @@ import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
+  testWidgets('atalhos, câmbio e centro são recuperados no novo gasto', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(390, 840);
+    addTearDown(view.resetPhysicalSize);
+    addTearDown(view.resetDevicePixelRatio);
+
+    final account = FinanceAccount(
+      id: randomId(),
+      name: 'Wise de teste',
+      kind: AccountKind.debitCard,
+    );
+    final change = AccountChange(randomId(), account, 1);
+    final travel = CostCenter(randomId(), 'Viagem Europa');
+    final saved = <Entry>[];
+    final assigned = <String, String>{};
+    var defaults = EntryDefaults(
+      center: travel.id,
+      currency: Money.eur,
+      rates: {Money.eur: 6200000, Money.usd: 5300000},
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async => Ledger(
+            List.of(saved),
+            accountChanges: {account.id: change},
+            costCenters: CenterCatalog(legacy: [travel]),
+            entryDefaults: defaults,
+            entryCategoryIds: Map.of(assigned),
+          ),
+          save: (_, {bool importing = false}) async => 0,
+          saveEntry: (entry, category) async {
+            saved.add(entry);
+            if (category != null) assigned[entry.id] = category;
+            defaults = EntryDefaults(
+              center: entry.center,
+              currency: entry.currency,
+              rates: {...defaults.rates, entry.currency: entry.fx},
+            );
+          },
+          saveCategory: (_) async {},
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          onLock: () {},
+          onTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Novo lançamento'));
+    expect(find.text('Viagem Europa'), findsOneWidget);
+    expect(find.textContaining('6,20'), findsOneWidget);
+    await tap(find.byTooltip('Moeda'));
+    await tap(find.text('USD').last);
+    expect(find.textContaining('5,30'), findsOneWidget);
+    await tap(find.byTooltip('Moeda'));
+    await tap(find.text('EUR').last);
+    await tester.enterText(find.widgetWithText(TextField, 'Valor'), '18,50');
+    await tester.pumpAndSettle();
+    expect(find.text(brl(11470)), findsOneWidget);
+    await tap(find.widgetWithText(ChoiceChip, 'Transporte'));
+    await tap(find.widgetWithText(ChoiceChip, 'Alimentação'));
+    final selected = tester
+        .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+        .where((chip) => chip.selected);
+    expect(selected.length, 1);
+
+    await tap(find.text('Registrar saída'));
+    expect(saved.single.center, travel.id);
+    expect(saved.single.currency, Money.eur);
+    expect(saved.single.amountBrl, 11470);
+    expect(assigned[saved.single.id], 'food');
+
+    await tap(find.text('Novo lançamento'));
+    expect(find.text('Viagem Europa'), findsOneWidget);
+    expect(find.textContaining('6,20'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+          .any((chip) => chip.selected),
+      isFalse,
+    );
+
+    await tap(find.byTooltip('Back'));
+    await tap(find.text('Histórico'));
+    expect(find.text('Gasto no período'), findsOneWidget);
+    expect(find.textContaining('1 despesa'), findsOneWidget);
+    expect(find.textContaining('18,50'), findsWidgets);
+  });
+
   testWidgets('data da compra acompanha a fatura até a escolha manual', (
     tester,
   ) async {
@@ -39,6 +140,10 @@ void main() {
             entries.addAll(batch);
             return batch.length;
           },
+          saveEntry: (entry, _) async {
+            entries.add(entry);
+          },
+          saveCategory: (_) async {},
           saveAccount: (_, _) async {},
           saveCenter: (_, _) async {},
           onLock: () {},
@@ -96,6 +201,8 @@ void main() {
               return Ledger([]);
             },
             save: (_, {bool importing = false}) async => 0,
+            saveEntry: (_, _) async {},
+            saveCategory: (_) async {},
             saveAccount: (_, _) async {},
             saveCenter: (_, _) async {},
             onLock: () {},
@@ -145,6 +252,10 @@ void main() {
             entries.addAll(batch);
             return batch.length;
           },
+          saveEntry: (entry, _) async {
+            entries.add(entry);
+          },
+          saveCategory: (_) async {},
           saveAccount: (_, _) async {},
           saveCenter: (_, _) async {},
           pickStatement: () async => {
@@ -222,6 +333,10 @@ void main() {
               entries.addAll(batch);
               return batch.length;
             },
+            saveEntry: (entry, _) async {
+              entries.add(entry);
+            },
+            saveCategory: (_) async {},
             saveAccount: (_, _) async {},
             saveCenter: (_, _) async {},
             onLock: () {},
@@ -276,6 +391,10 @@ void main() {
             entries.addAll(batch);
             return batch.length;
           },
+          saveEntry: (entry, _) async {
+            entries.add(entry);
+          },
+          saveCategory: (_) async {},
           saveAccount: (account, previous) async {
             final current = changes[account.id];
             expect(previous, current?.id);

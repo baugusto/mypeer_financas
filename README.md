@@ -24,9 +24,11 @@ O MyPeer Finanças é um app de finanças pessoais para Android e iPhone. Ele gr
 | Acompanhar o saldo, as entradas, os gastos e o consumo por fatura, com comparação mensal | **Resumo** |
 | Conferir o saldo atual por conta ou consolidado e consultar as movimentações recentes | **Contas** |
 | Ver parcelas, faturas e pagamentos por cartão ou no consolidado | **Cartões** |
-| Registrar entradas e saídas por Pix, cartão ou voucher em reais, euros e dólares | **Novo lançamento** |
+| Registrar entradas e saídas em reais, euros e dólares com câmbio lembrado e categoria opcional | **Novo lançamento** |
 | Importar um extrato com prévia local | **Histórico → Importar extrato** |
 | Cadastrar contas, definir saldo inicial e criar, renomear ou remover centros de custo | **Ajustes** |
+
+Em **Ajustes → Categorias**, organize até cinco atalhos. No **Histórico**, selecione o centro de custo e o período da viagem para acompanhar os gastos em reais e os valores originais. As categorias e os padrões de preenchimento ficam no cofre local.
 
 O saldo inicial e os ajustes corrigem a posição da conta e ficam fora dos totais de entradas e gastos. Centros de custo removidos saem da lista de novos lançamentos e continuam identificáveis no histórico.
 
@@ -51,7 +53,7 @@ flutter test
 flutter run
 ```
 
-Para usar no Android, baixe `mypeer-financas-android-release` de uma execução manual concluída de **Verificação**. Use esse canal assinado para instalar atualizações por cima do app. Para testar no desenvolvimento, use `flutter run` com dados fictícios. [Ações do GitHub](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml)
+Para usar no Android, baixe `mypeer-financas-android-release` de uma execução concluída de **Verificação** com um novo número de build. Use esse canal assinado para instalar atualizações por cima do app. Para testar no desenvolvimento, use `flutter run` com dados fictícios. [Ações do GitHub](https://github.com/baugusto/mypeer_financas/actions/workflows/verify.yml)
 
 O serviço de sincronização usa Go, SQLite, Docker e passkeys. Uma instância atende um titular. Cada cofre pode ser usado offline sem configurar o serviço.
 
@@ -87,7 +89,7 @@ Com GitHub CLI autenticado e OpenSSL disponível, execute a partir da raiz deste
 bash scripts/configurar-assinatura-android.sh
 ```
 
-O script cria a chave cifrada em `~/.config/mypeer-financas/android-distribuicao.p12`, registra o certificado público, guarda as credenciais nos segredos do GitHub Actions e dispara a compilação. Guarde uma cópia segura da chave e da senha. Em futuras versões, execute **Verificação** na branch `main`. A automação só disponibiliza o APK quando o pacote, o build e o certificado conferem.
+O script cria a chave cifrada em `~/.config/mypeer-financas/android-distribuicao.p12`, registra o certificado público, guarda as credenciais nos segredos do GitHub Actions e dispara a compilação. Guarde uma cópia segura da chave e da senha. O aumento do número de build na branch `main` dispara a compilação assinada. Para recompilar a versão atual, execute **Verificação** manualmente na branch `main`. A automação só disponibiliza o APK quando o pacote, o build e o certificado conferem.
 
 Para configuração manual, use os segredos abaixo e a variável `FIN_ANDROID_CERT_SHA256` com o SHA-256 público do certificado.
 

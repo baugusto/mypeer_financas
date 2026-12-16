@@ -15,6 +15,7 @@ class AccountSettings extends StatelessWidget {
     required this.onAdjustment,
     required this.onEditCenter,
     required this.onRemoveCenter,
+    required this.onCategories,
   });
 
   final Ledger ledger;
@@ -24,6 +25,7 @@ class AccountSettings extends StatelessWidget {
   final ValueChanged<FinanceAccount> onArchive, onAdjustment;
   final ValueChanged<CostCenter?> onEditCenter;
   final ValueChanged<CostCenter> onRemoveCenter;
+  final VoidCallback onCategories;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +36,18 @@ class AccountSettings extends StatelessWidget {
       children: [
         Text('Configurações', style: theme.textTheme.headlineSmall),
         const _AppVersion(),
+        const SizedBox(height: 14),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.label_outline),
+            title: const Text('Categorias'),
+            subtitle: Text(
+              '${ledger.activeCategories.length} de $maxActiveCategories ativas',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: saving ? null : onCategories,
+          ),
+        ),
         const SizedBox(height: 14),
         Row(
           children: [
