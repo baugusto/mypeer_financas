@@ -664,6 +664,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       }
       account = created.id;
     }
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     amount.clear();
     detail.clear();
     final defaults = ledger.entryDefaults;
@@ -1063,33 +1064,38 @@ class _LedgerScreenState extends State<LedgerScreen> {
                   children: [
                     if (section < 3) toolbar(wide: false),
                     Expanded(child: page),
-                    if (section != 4)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: saving ? null : newEntry,
-                            icon: const Icon(Icons.add),
-                            label: const Text('Novo lançamento'),
-                          ),
-                        ),
-                      ),
                   ],
                 ),
         ),
         bottomNavigationBar: wide || editing || loading || loadFailed
             ? null
-            : NavigationBar(
-                selectedIndex: section,
-                onDestinationSelected: (index) =>
-                    setState(() => section = index),
-                destinations: screens
-                    .map(
-                      (p) =>
-                          NavigationDestination(icon: Icon(p.$1), label: p.$2),
-                    )
-                    .toList(),
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (section != 4)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                      child: FilledButton.icon(
+                        onPressed: saving ? null : newEntry,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Novo lançamento'),
+                      ),
+                    ),
+                  NavigationBar(
+                    selectedIndex: section,
+                    onDestinationSelected: (index) =>
+                        setState(() => section = index),
+                    destinations: screens
+                        .map(
+                          (p) => NavigationDestination(
+                            icon: Icon(p.$1),
+                            label: p.$2,
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
               ),
       );
     },
