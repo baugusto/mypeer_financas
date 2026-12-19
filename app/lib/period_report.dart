@@ -34,8 +34,9 @@ class _PeriodReportState extends State<PeriodReport> {
 
   List<Entry> get relevant => widget.ledger.entries
       .where((entry) {
-        if (widget.account != null && entry.account != widget.account)
+        if (widget.account != null && entry.account != widget.account) {
           return false;
+        }
         return widget.cardSpending
             ? entry.payment == Payment.card
             : entry.cashDelta != 0;

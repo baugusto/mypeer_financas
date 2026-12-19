@@ -802,8 +802,9 @@ class _LedgerScreenState extends State<LedgerScreen> {
             : DateTime(date.year, date.month);
       });
       await refresh();
-      if (mounted)
+      if (mounted) {
         notify(revising ? 'Lançamento atualizado.' : 'Salvo neste aparelho.');
+      }
     } on FormatException catch (problem) {
       if (mounted) notify(problem.message);
     } catch (_) {
