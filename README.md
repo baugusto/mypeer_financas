@@ -30,7 +30,7 @@ O MyPeer Finanças é um app de finanças pessoais para Android e iPhone. Ele gr
 
 Em **Ajustes → Categorias**, organize até cinco atalhos. No **Histórico**, selecione o centro de custo e o período da viagem para acompanhar os gastos em reais e os valores originais. As categorias e os padrões de preenchimento ficam no cofre local.
 
-Toque em um lançamento para corrigir seus dados. O cofre preserva o original e grava a revisão. Em uma instalação sincronizada, use a versão 0.3.7 ou posterior nos aparelhos que compartilham o cofre para receber as revisões. No **Resumo**, toque nos gráficos de saldo ou consumo para consultar o relatório por dia ou semana.
+Toque em um lançamento para corrigir seus dados. O cofre preserva o original e grava a revisão. Em uma instalação sincronizada, use a versão 0.3.7 ou posterior nos aparelhos que compartilham o cofre para receber as revisões. No **Resumo**, toque nos gráficos de saldo ou consumo para consultar o relatório por dia ou semana. Use **Centro de custo** e **Categoria** para filtrar os lançamentos e seus totais no período. Em **Sem categoria**, confira os lançamentos ainda sem classificação.
 
 O saldo inicial e os ajustes corrigem a posição da conta e ficam fora dos totais de entradas e gastos. Centros de custo removidos saem da lista de novos lançamentos e continuam identificáveis no histórico.
 
