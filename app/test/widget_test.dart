@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:financas/finance_app.dart';
 import 'package:financas/ledger.dart';
+import 'package:financas/period_report.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
@@ -10,6 +11,173 @@ import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
+  testWidgets('edita lançamento no histórico e mantém o identificador', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final account = FinanceAccount(
+      id: randomId(),
+      name: 'Wise',
+      kind: AccountKind.checking,
+    );
+    final change = AccountChange(randomId(), account, 1);
+    final original = Entry(
+      id: randomId(),
+      date: dayKey(DateTime.now()),
+      type: Movement.expense,
+      payment: Payment.debit,
+      account: account.id,
+      currency: Money.eur,
+      center: CostCenter.personal,
+      amount: 1850,
+      fx: 6200000,
+      description: 'Café antigo',
+    );
+    final revisions = <String, EntryRevision>{};
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(390, 950);
+    addTearDown(view.resetPhysicalSize);
+    addTearDown(view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async => Ledger(
+            [original],
+            accountChanges: {account.id: change},
+            entryRevisions: Map.of(revisions),
+            entryCategoryIds: {original.id: 'food'},
+          ),
+          save: (_, {bool importing = false}) async => 0,
+          saveEntry: (_, _) async =>
+              fail('A edição deve preservar o lançamento.'),
+          reviseEntry: (entry, category, previous) async {
+            expect(category, 'food');
+            expect(previous, isNull);
+            revisions[entry.id] = EntryRevision(randomId(), entry, 1);
+          },
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          saveCategory: (_) async {},
+          onLock: () {},
+          onTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Histórico'));
+    await tester.pumpAndSettle();
+    final originalLabel = find.text('Café antigo');
+    await tester.ensureVisible(originalLabel);
+    await tester.tap(originalLabel);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Editar lançamento'), findsOneWidget);
+    expect(find.text('18,50'), findsOneWidget);
+    expect(find.textContaining('6,20'), findsOneWidget);
+    final amount = find.widgetWithText(TextField, 'Valor');
+    await tester.enterText(amount, '23,75');
+    final description = find.widgetWithText(TextField, 'Descrição (opcional)');
+    await tester.ensureVisible(description);
+    await tester.enterText(description, 'Café corrigido');
+    await tester.tap(find.text('Salvar alterações'));
+    await tester.pumpAndSettle();
+
+    final updated = revisions.values.single.entry;
+    expect(updated.id, original.id);
+    expect(updated.amount, 2375);
+    expect(updated.amountBrl, 14725);
+    expect(updated.description, 'Café corrigido');
+    expect(original.amount, 1850);
+  });
+
+  testWidgets('gráficos abrem relatório e navegam por dia e semana', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final today = DateTime.now();
+    final purchase = Entry(
+      id: randomId(),
+      date: dayKey(today),
+      type: Movement.expense,
+      payment: Payment.card,
+      account: 'itau',
+      currency: Money.brl,
+      center: CostCenter.personal,
+      amount: 5000,
+      fx: fxUnit,
+      description: 'Compra de teste',
+      invoice: monthKey(today),
+      installments: 2,
+    );
+    final view = tester.view;
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(390, 950);
+    addTearDown(view.resetPhysicalSize);
+    addTearDown(view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async => Ledger([purchase]),
+          save: (_, {bool importing = false}) async => 0,
+          saveEntry: (_, _) async {},
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          saveCategory: (_) async {},
+          onLock: () {},
+          onTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Evolução do saldo'));
+    expect(find.text('Movimentação do saldo'), findsOneWidget);
+    expect(find.text('Saldo final'), findsOneWidget);
+    await tap(find.byTooltip('Fechar relatório'));
+
+    await tap(find.text('Consumo por fatura'));
+    final modal = find.byType(PeriodReport);
+    Finder reportText(String value) =>
+        find.descendant(of: modal, matching: find.text(value));
+    expect(reportText('Consumo no cartão'), findsOneWidget);
+    expect(reportText(brl(5000)), findsWidgets);
+    final format = DateFormat('dd/MM/yyyy');
+    final yesterday = DateTime(today.year, today.month, today.day - 1);
+    await tap(find.byTooltip('Dia anterior'));
+    expect(reportText(format.format(yesterday)), findsOneWidget);
+    expect(reportText('Nenhum lançamento neste dia.'), findsOneWidget);
+    await tap(find.byTooltip('Próximo dia'));
+    await tap(reportText('Semana'));
+    final monday = DateTime(
+      today.year,
+      today.month,
+      today.day - today.weekday + 1,
+    );
+    final sunday = DateTime(monday.year, monday.month, monday.day + 6);
+    expect(
+      reportText('${format.format(monday)} a ${format.format(sunday)}'),
+      findsOneWidget,
+    );
+    await tap(find.byTooltip('Próxima semana'));
+    final nextMonday = DateTime(monday.year, monday.month, monday.day + 7);
+    final nextSunday = DateTime(monday.year, monday.month, monday.day + 13);
+    expect(
+      reportText('${format.format(nextMonday)} a ${format.format(nextSunday)}'),
+      findsOneWidget,
+    );
+    await tap(find.byTooltip('Semana anterior'));
+    expect(reportText(brl(5000)), findsWidgets);
+  });
+
   testWidgets('atalhos, câmbio e centro são recuperados no novo gasto', (
     tester,
   ) async {

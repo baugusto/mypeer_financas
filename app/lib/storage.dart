@@ -12,7 +12,7 @@ import 'wire.dart';
 class Vault {
   Vault._(this._db);
 
-  static const _schemaVersion = 6;
+  static const _schemaVersion = 7;
 
   static const _keyName = 'fin_sqlcipher_v1';
   static const _platform = MethodChannel('br.com.mypeer.financas/vault');
@@ -103,6 +103,41 @@ class Vault {
     if (old < 4 && version >= 4) await _createCenterTables(db);
     if (old < 5 && version >= 5) await _createCenterChanges(db);
     if (old < 6 && version >= 6) await _createEntryOptions(db);
+    if (old < 7 && version >= 7) await _createEntryRevisions(db);
+  }
+
+  static Future<void> _createEntryRevisions(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE entry_revisions (
+        id TEXT PRIMARY KEY NOT NULL,
+        movement_id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        data TEXT NOT NULL,
+        pending INTEGER NOT NULL CHECK(pending IN (0, 1))
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX movement_revisions ON entry_revisions(movement_id, revision, id)',
+    );
+  }
+
+  static EntryRevision _decodeEntryRevision(Map<String, Object?> row) =>
+      EntryRevision.fromMap(
+        jsonDecode(row['data'] as String) as Map<String, Object?>,
+      );
+
+  static Future<void> _insertEntryRevision(
+    DatabaseExecutor db,
+    EntryRevision revision, {
+    required bool pending,
+  }) async {
+    await db.insert('entry_revisions', {
+      'id': revision.id,
+      'movement_id': revision.entry.id,
+      'revision': revision.revision,
+      'data': jsonEncode(revision.toMap()),
+      'pending': pending ? 1 : 0,
+    });
   }
 
   Future<Ledger> readLedger() => _db.transaction((tx) async {
@@ -119,8 +154,20 @@ class Vault {
       )
     ''');
     final accounts = changes.map(_decodeAccountChange);
+    final revisions = await tx.rawQuery('''
+      SELECT current.data FROM entry_revisions AS current
+      WHERE NOT EXISTS (
+        SELECT 1 FROM entry_revisions AS newer
+        WHERE newer.movement_id = current.movement_id
+          AND (newer.revision, newer.id) > (current.revision, current.id)
+      )
+    ''');
     return Ledger(
       entries,
+      entryRevisions: {
+        for (final revision in revisions.map(_decodeEntryRevision))
+          revision.entry.id: revision,
+      },
       costCenters: await _readCenters(tx),
       categories: await _readCategories(tx),
       entryCategoryIds: {
@@ -215,26 +262,81 @@ class Vault {
   Future<void> saveEntry(Entry entry, String? categoryId) =>
       _db.transaction((tx) async {
         await _insertMovement(tx, entry);
-        if (entry.type != Movement.income && entry.type != Movement.expense) {
-          return;
+        if (entry.type == Movement.income || entry.type == Movement.expense) {
+          await _setCategory(tx, entry.id, categoryId);
+          await _rememberEntry(tx, entry.center, entry.currency, entry.fx);
         }
-        if (categoryId != null) {
-          final rows = await tx.query(
-            'entry_categories',
-            columns: ['id'],
-            where: 'id = ? AND archived = 0',
-            whereArgs: [categoryId],
-          );
-          if (rows.isEmpty) {
-            throw const FormatException('Escolha uma categoria ativa.');
-          }
-          await tx.insert('movement_categories', {
-            'movement_id': entry.id,
-            'category_id': categoryId,
-          });
-        }
-        await _rememberEntry(tx, entry.center, entry.currency, entry.fx);
       });
+
+  Future<void> reviseEntry(Entry entry, String? categoryId, String? previous) =>
+      _db.transaction((tx) async {
+        final originals = await tx.query(
+          'movements',
+          where: 'id = ?',
+          whereArgs: [entry.id],
+        );
+        if (originals.isEmpty) {
+          throw const FormatException('Lançamento indisponível.');
+        }
+        final latest = (await tx.query(
+          'entry_revisions',
+          where: 'movement_id = ?',
+          whereArgs: [entry.id],
+          orderBy: 'revision DESC, id DESC',
+          limit: 1,
+        )).map(_decodeEntryRevision).firstOrNull;
+        if (latest?.id != previous) {
+          throw const FormatException(
+            'O lançamento mudou. Abra a edição novamente.',
+          );
+        }
+        final current = latest?.entry ?? Entry.fromMap(originals.single);
+        if (jsonEncode(current.toMap()) != jsonEncode(entry.toMap())) {
+          await _insertEntryRevision(
+            tx,
+            EntryRevision(randomId(), entry, (latest?.revision ?? 0) + 1),
+            pending: true,
+          );
+        }
+        if (entry.type == Movement.income || entry.type == Movement.expense) {
+          await _setCategory(tx, entry.id, categoryId);
+        }
+      });
+
+  static Future<void> _setCategory(
+    DatabaseExecutor tx,
+    String entryId,
+    String? categoryId,
+  ) async {
+    final existing = await tx.query(
+      'movement_categories',
+      columns: ['category_id'],
+      where: 'movement_id = ?',
+      whereArgs: [entryId],
+    );
+    if (existing.firstOrNull?['category_id'] == categoryId) return;
+    if (categoryId == null) {
+      await tx.delete(
+        'movement_categories',
+        where: 'movement_id = ?',
+        whereArgs: [entryId],
+      );
+      return;
+    }
+    final labels = await tx.query(
+      'entry_categories',
+      columns: ['id'],
+      where: 'id = ? AND archived = 0',
+      whereArgs: [categoryId],
+    );
+    if (labels.isEmpty) {
+      throw const FormatException('Escolha uma categoria ativa.');
+    }
+    await tx.insert('movement_categories', {
+      'movement_id': entryId,
+      'category_id': categoryId,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
 
   static Future<void> _insertMovement(DatabaseExecutor tx, Entry entry) async {
     await tx.insert('movements', entry.toMap());
@@ -386,7 +488,7 @@ class Vault {
   Future<int> pending() async =>
       Sqflite.firstIntValue(
         await _db.rawQuery(
-          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox) + (SELECT COUNT(*) FROM center_outbox) + (SELECT COUNT(*) FROM center_changes WHERE pending=1)',
+          'SELECT (SELECT COUNT(*) FROM outbox) + (SELECT COUNT(*) FROM account_outbox) + (SELECT COUNT(*) FROM center_outbox) + (SELECT COUNT(*) FROM center_changes WHERE pending=1) + (SELECT COUNT(*) FROM entry_revisions WHERE pending=1)',
         ),
       ) ??
       0;
@@ -514,11 +616,24 @@ class Vault {
       'SELECT movements.* FROM movements JOIN outbox USING(id) ORDER BY created_at, movements.id LIMIT ?',
       [64 - changes.length - centers.length - revisions.length],
     );
+    final edits = await tx.query(
+      'entry_revisions',
+      columns: ['data'],
+      where: 'pending = 1',
+      orderBy: 'movement_id, revision, id',
+      limit:
+          64 -
+          changes.length -
+          centers.length -
+          revisions.length -
+          entries.length,
+    );
     return [
       ...changes.map(_decodeAccountChange),
       ...centers.map(CostCenter.fromMap),
       ...revisions.map(_decodeCenterChange),
       ...entries.map(Entry.fromMap),
+      ...edits.map(_decodeEntryRevision),
     ];
   });
 
@@ -553,13 +668,46 @@ class Vault {
         where: 'id=? AND pending=1',
         whereArgs: [id],
       );
+      await _acknowledgeEntryRevision(tx, id);
     }
   });
+
+  static Future<void> _acknowledgeEntryRevision(
+    DatabaseExecutor tx,
+    String id,
+  ) async {
+    await tx.update(
+      'entry_revisions',
+      {'pending': 0},
+      where: 'id = ? AND pending = 1',
+      whereArgs: [id],
+    );
+  }
 
   Future<void> applyRemote(List<LedgerRecord> batch) => _db.transaction((
     tx,
   ) async {
     for (final record in batch) {
+      if (record is EntryRevision) {
+        final rows = await tx.query(
+          'entry_revisions',
+          columns: ['data'],
+          where: 'id = ?',
+          whereArgs: [record.id],
+        );
+        if (rows.isEmpty) {
+          await _insertEntryRevision(tx, record, pending: false);
+        } else {
+          if (jsonEncode(_decodeEntryRevision(rows.single).toMap()) !=
+              jsonEncode(record.toMap())) {
+            throw const FormatException(
+              'Conflito entre revisões de lançamento.',
+            );
+          }
+          await _acknowledgeEntryRevision(tx, record.id);
+        }
+        continue;
+      }
       if (record is CostCenterChange) {
         final rows = await tx.query(
           'center_changes',
