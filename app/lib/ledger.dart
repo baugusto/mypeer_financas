@@ -520,6 +520,37 @@ class Entry implements LedgerRecord {
       value == center ? this : Entry.fromMap({...toMap(), 'center': value});
 }
 
+// A revision has its own sync ID. The movement keeps its original ID.
+class EntryRevision implements LedgerRecord {
+  EntryRevision(this.id, this.entry, this.revision) {
+    if (!_identifier.hasMatch(id) ||
+        id == entry.id ||
+        revision < 1 ||
+        revision > 0x7fffffff) {
+      throw const FormatException('Revisão de lançamento inválida.');
+    }
+  }
+
+  @override
+  final String id;
+  final Entry entry;
+  final int revision;
+
+  @override
+  Map<String, Object?> toMap() => {
+    'record': 'entry_revision',
+    'id': id,
+    'revision': revision,
+    'entry': entry.toMap(),
+  };
+
+  factory EntryRevision.fromMap(Map<String, Object?> map) => EntryRevision(
+    map['id'] as String,
+    Entry.fromMap(map['entry'] as Map<String, Object?>),
+    map['revision'] as int,
+  );
+}
+
 class Invoice {
   const Invoice(this.charges, this.paid, [this.consolidatedOutstanding]);
   final int charges, paid;
@@ -529,7 +560,8 @@ class Invoice {
 
 class Ledger {
   Ledger(
-    this.entries, {
+    this.originalEntries, {
+    this.entryRevisions = const {},
     this.accountChanges = const {},
     CenterCatalog? costCenters,
     List<EntryCategory>? categories,
@@ -541,6 +573,20 @@ class Ledger {
            change.account.id: change.account,
        },
        costCenters = costCenters ?? CenterCatalog() {
+    if (entryRevisions.isEmpty) {
+      entries = originalEntries;
+    } else {
+      final indexed = originalEntries.indexed
+          .map(
+            (item) => (item.$1, entryRevisions[item.$2.id]?.entry ?? item.$2),
+          )
+          .toList();
+      indexed.sort((a, b) {
+        final byDate = b.$2.date.compareTo(a.$2.date);
+        return byDate == 0 ? a.$1.compareTo(b.$1) : byDate;
+      });
+      entries = indexed.map((item) => item.$2).toList(growable: false);
+    }
     for (final entry in entries) {
       for (final id in {entry.account, entry.cardAccount}) {
         final name = legacyAccountNames[id];
@@ -558,7 +604,9 @@ class Ledger {
     }
   }
 
-  final List<Entry> entries;
+  final List<Entry> originalEntries;
+  final Map<String, EntryRevision> entryRevisions;
+  late final List<Entry> entries;
   final Map<String, AccountChange> accountChanges;
   final Map<String, FinanceAccount> accounts;
   final CenterCatalog costCenters;

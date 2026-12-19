@@ -79,6 +79,7 @@ Future<LedgerRecord> openRecord(Envelope envelope, SecretKey key) async {
   final map = jsonDecode(utf8.decode(plaintext)) as Map<String, Object?>;
   final record = switch (map['record']) {
     null => Entry.fromMap(map),
+    'entry_revision' => EntryRevision.fromMap(map),
     'account' => AccountChange.fromMap(map),
     'center' => CostCenter.fromMap(map),
     'center_change' => CostCenterChange.fromMap(map),
