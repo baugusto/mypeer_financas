@@ -84,7 +84,11 @@ void main() {
     },
   );
 
-  Future<void> openReport(WidgetTester tester, {required bool card}) async {
+  Future<void> openReport(
+    WidgetTester tester, {
+    required bool card,
+    Ledger? data,
+  }) async {
     await initializeDateFormatting('pt_BR');
     final view = tester.view;
     view.devicePixelRatio = 1;
@@ -100,7 +104,7 @@ void main() {
                 onPressed: () => showDialog<void>(
                   context: context,
                   builder: (_) => PeriodReport(
-                    ledger: ledger,
+                    ledger: data ?? ledger,
                     initialDay: day,
                     cardSpending: card,
                     account: 'itau',
@@ -208,4 +212,123 @@ void main() {
     expect(find.text(brl(2000)), findsWidgets);
     expect(find.text(brl(3800)), findsNothing);
   });
+
+  testWidgets(
+    'saldo consolida mês, ano e histórico com filtros e anos bissextos',
+    (tester) async {
+      Entry dated(
+        String date,
+        int amount, {
+        CostCenter? center,
+        String account = 'itau',
+        Movement type = Movement.expense,
+      }) => Entry.fromMap({
+        ...expense(
+          'Movimento $date',
+          amount,
+          center ?? travel,
+          account: account,
+        ).toMap(),
+        'date': date,
+        'type': type.name,
+      });
+
+      final items = [
+        dated('2026-12-18', 1200),
+        dated('2026-12-31', 22600, type: Movement.income),
+        dated('2026-11-30', 700),
+        dated('2025-12-31', 4200),
+        dated('2027-01-01', 800),
+        dated('2024-02-29', 1700),
+        dated('2026-12-31', 95000, center: work),
+        dated('2026-12-31', 44400, account: 'nubank'),
+      ];
+      final history = Ledger(
+        items,
+        costCenters: CenterCatalog(legacy: [travel, work]),
+        entryCategoryIds: {for (final entry in items) entry.id: 'food'},
+      );
+      await openReport(tester, card: false, data: history);
+      await choose(tester, centerKey, 'Viagem Europa');
+      await choose(tester, categoryKey, 'Alimentação');
+
+      final outCard = find.widgetWithText(Card, 'Saídas filtradas');
+      Finder totalInCard(int cents) =>
+          find.descendant(of: outCard, matching: find.text(brl(cents)));
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Mês'));
+      expect(find.text('dezembro de 2026'), findsOneWidget);
+      expect(totalInCard(1200), findsOneWidget);
+      expect(totalInCard(22600), findsOneWidget);
+
+      await tap(find.byTooltip('Próximo mês'));
+      expect(find.text('janeiro de 2027'), findsOneWidget);
+      expect(totalInCard(800), findsOneWidget);
+      await tap(find.byTooltip('Mês anterior'));
+      await tap(find.text('Ano'));
+      expect(totalInCard(1900), findsOneWidget);
+      expect(totalInCard(22600), findsOneWidget);
+
+      await tap(find.byTooltip('Ano anterior'));
+      expect(totalInCard(4200), findsOneWidget);
+      await tap(find.byTooltip('Próximo ano'));
+      await tap(find.text('Total'));
+      expect(find.text('Todo o histórico'), findsOneWidget);
+      expect(find.byTooltip('Ano anterior'), findsNothing);
+      expect(find.byTooltip('Próximo ano'), findsNothing);
+      expect(totalInCard(8600), findsOneWidget);
+      expect(totalInCard(22600), findsOneWidget);
+      expect(find.text('Viagem Europa'), findsOneWidget);
+      expect(find.text('Alimentação'), findsOneWidget);
+
+      await tap(find.widgetWithText(ListTile, '2024'));
+      await tap(find.widgetWithText(ListTile, 'fevereiro'));
+      expect(find.text('fevereiro de 2024'), findsOneWidget);
+      await tap(find.textContaining('29/02').last);
+      expect(find.text('29/02/2024'), findsOneWidget);
+      expect(find.text('Movimento 2024-02-29'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'consumo conserva compras e estornos no histórico em tela estreita',
+    (tester) async {
+      final refund = Entry.fromMap({
+        ...cardLunch.toMap(),
+        'id': randomId(),
+        'date': '2025-12-31',
+        'type': Movement.income.name,
+        'amount': 400,
+      });
+      final history = Ledger(
+        [cardLunch, cardTransport, refund],
+        costCenters: CenterCatalog(legacy: [travel]),
+        entryCategoryIds: {
+          cardLunch.id: 'food',
+          cardTransport.id: 'transport',
+          refund.id: 'food',
+        },
+      );
+      await openReport(tester, card: true, data: history);
+      tester.view.physicalSize = const Size(320, 820);
+      await tester.pumpAndSettle();
+      await choose(tester, categoryKey, 'Alimentação');
+
+      await tester.tap(find.text('Total'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final card = find.widgetWithText(Card, 'Consumo líquido');
+      Finder amount(int cents) =>
+          find.descendant(of: card, matching: find.text(brl(cents)));
+      expect(amount(1600), findsOneWidget);
+      expect(amount(2000), findsOneWidget);
+      expect(amount(400), findsOneWidget);
+      expect(find.text('Alimentação'), findsOneWidget);
+    },
+  );
 }

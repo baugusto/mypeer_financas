@@ -21,12 +21,46 @@ class PeriodReport extends StatefulWidget {
   State<PeriodReport> createState() => _PeriodReportState();
 }
 
+enum _ReportPeriod {
+  day('Dia', 'Dia anterior', 'Próximo dia'),
+  week('Semana', 'Semana anterior', 'Próxima semana'),
+  month('Mês', 'Mês anterior', 'Próximo mês'),
+  year('Ano', 'Ano anterior', 'Próximo ano'),
+  total('Total', null, null);
+
+  const _ReportPeriod(this.label, this.previous, this.next);
+
+  final String label;
+  final String? previous, next;
+
+  String groupKey(String date) => switch (this) {
+    year => date.substring(0, 7),
+    total => date.substring(0, 4),
+    _ => date,
+  };
+}
+
+class _ReportTotals {
+  int incoming = 0;
+  int outgoing = 0;
+  int count = 0;
+
+  void add(int amount) {
+    count++;
+    if (amount >= 0) {
+      incoming += amount;
+    } else {
+      outgoing -= amount;
+    }
+  }
+}
+
 class _PeriodReportState extends State<PeriodReport> {
   static const _all = '';
   static const _uncategorized = '/sem-categoria';
 
   late DateTime selectedDay = widget.initialDay;
-  bool weekly = false;
+  _ReportPeriod period = _ReportPeriod.day;
   String centerFilter = _all;
   String categoryFilter = _all;
 
@@ -36,7 +70,16 @@ class _PeriodReportState extends State<PeriodReport> {
       DateTime(date.year, date.month, date.day + days);
 
   void navigate(int direction) => setState(() {
-    selectedDay = shift(selectedDay, direction * (weekly ? 7 : 1));
+    selectedDay = switch (period) {
+      _ReportPeriod.day => shift(selectedDay, direction),
+      _ReportPeriod.week => shift(selectedDay, direction * 7),
+      _ReportPeriod.month => DateTime(
+        selectedDay.year,
+        selectedDay.month + direction,
+      ),
+      _ReportPeriod.year => DateTime(selectedDay.year + direction),
+      _ReportPeriod.total => selectedDay,
+    };
   });
 
   bool matches(Entry entry) {
@@ -58,35 +101,85 @@ class _PeriodReportState extends State<PeriodReport> {
       ? entry.description
       : widget.ledger.categoryFor(entry)?.name ?? entry.type.label;
 
+  DateTimeRange? get dateRange {
+    final month = DateTime(selectedDay.year, selectedDay.month);
+    final monday = shift(selectedDay, 1 - selectedDay.weekday);
+    return switch (period) {
+      _ReportPeriod.day => DateTimeRange(start: selectedDay, end: selectedDay),
+      _ReportPeriod.week => DateTimeRange(start: monday, end: shift(monday, 6)),
+      _ReportPeriod.month => DateTimeRange(
+        start: month,
+        end: DateTime(month.year, month.month + 1, 0),
+      ),
+      _ReportPeriod.year => DateTimeRange(
+        start: DateTime(selectedDay.year),
+        end: DateTime(selectedDay.year, 12, 31),
+      ),
+      _ReportPeriod.total => null,
+    };
+  }
+
+  DateTimeRange get balanceHistory {
+    var first = dayKey(selectedDay);
+    var last = first;
+    void include(String date) {
+      if (date.compareTo(first) < 0) first = date;
+      if (date.compareTo(last) > 0) last = date;
+    }
+
+    final account = widget.account;
+    for (final entry in widget.ledger.entries) {
+      if (account == null || entry.account == account) include(entry.date);
+    }
+    for (final item in widget.ledger.accounts.values) {
+      final opening = item.openingDay;
+      if (opening != null && (account == null || item.id == account)) {
+        include(opening);
+      }
+    }
+    return DateTimeRange(start: exactDay(first), end: exactDay(last));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final start = weekly
-        ? shift(selectedDay, 1 - selectedDay.weekday)
-        : selectedDay;
-    final days = List.generate(weekly ? 7 : 1, (index) => shift(start, index));
-    final records = {for (final date in days) dayKey(date): <Entry>[]};
-
-    var incoming = 0;
-    var outgoing = 0;
+    final range = dateRange;
+    final first = range == null ? null : dayKey(range.start);
+    final last = range == null ? null : dayKey(range.end);
+    final totals = _ReportTotals();
+    final buckets = <String, _ReportTotals>{};
+    final entries = <Entry>[];
     for (final entry in widget.ledger.entries) {
-      final bucket = records[entry.date];
-      if (bucket == null || !matches(entry)) continue;
-      bucket.add(entry);
+      if ((first != null && entry.date.compareTo(first) < 0) ||
+          (last != null && entry.date.compareTo(last) > 0) ||
+          !matches(entry)) {
+        continue;
+      }
       final amount = value(entry);
-      if (amount >= 0) {
-        incoming += amount;
+      totals.add(amount);
+      if (period == _ReportPeriod.day) {
+        entries.add(entry);
       } else {
-        outgoing -= amount;
+        buckets
+            .putIfAbsent(period.groupKey(entry.date), _ReportTotals.new)
+            .add(amount);
       }
     }
 
-    final dateFormat = DateFormat('dd/MM/yyyy', 'pt_BR');
-    final period = weekly
-        ? '${dateFormat.format(start)} a ${dateFormat.format(days.last)}'
-        : dateFormat.format(start);
-    final summary = _summary(start, days.last, incoming, outgoing);
-    final details = _details(days, records);
+    final date = DateFormat('dd/MM/yyyy', 'pt_BR');
+    final periodLabel = switch (period) {
+      _ReportPeriod.day => date.format(selectedDay),
+      _ReportPeriod.week =>
+        '${date.format(range!.start)} a ${date.format(range.end)}',
+      _ReportPeriod.month => DateFormat(
+        "MMMM 'de' y",
+        'pt_BR',
+      ).format(selectedDay),
+      _ReportPeriod.year => selectedDay.year.toString(),
+      _ReportPeriod.total => 'Todo o histórico',
+    };
+    final summary = _summary(range, totals.incoming, totals.outgoing);
+    final details = _details(range, totals.count, entries, buckets);
 
     return Dialog(
       insetPadding: const EdgeInsets.all(16),
@@ -95,14 +188,19 @@ class _PeriodReportState extends State<PeriodReport> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final wide = constraints.maxWidth >= 620;
-            final selector = SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('Dia')),
-                ButtonSegment(value: true, label: Text('Semana')),
+            final selector = Wrap(
+              spacing: 5,
+              runSpacing: 2,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final option in _ReportPeriod.values)
+                  ChoiceChip(
+                    label: Text(option.label),
+                    showCheckmark: false,
+                    selected: period == option,
+                    onSelected: (_) => setState(() => period = option),
+                  ),
               ],
-              selected: {weekly},
-              onSelectionChanged: (choice) =>
-                  setState(() => weekly = choice.single),
             );
             return Column(
               mainAxisSize: MainAxisSize.min,
@@ -133,14 +231,17 @@ class _PeriodReportState extends State<PeriodReport> {
                   child: wide
                       ? Row(
                           children: [
-                            Expanded(flex: 2, child: selector),
+                            Expanded(flex: 3, child: selector),
                             const SizedBox(width: 16),
-                            Expanded(flex: 3, child: _periodControl(period)),
+                            Expanded(
+                              flex: 2,
+                              child: _periodControl(periodLabel),
+                            ),
                           ],
                         )
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [selector, _periodControl(period)],
+                          children: [selector, _periodControl(periodLabel)],
                         ),
                 ),
                 _filters(),
@@ -175,27 +276,34 @@ class _PeriodReportState extends State<PeriodReport> {
     );
   }
 
-  Widget _periodControl(String period) => Row(
-    children: [
-      IconButton(
-        tooltip: weekly ? 'Semana anterior' : 'Dia anterior',
-        onPressed: () => navigate(-1),
-        icon: const Icon(Icons.chevron_left),
-      ),
-      Expanded(
-        child: Text(
-          period,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleSmall,
+  Widget _periodControl(String label) {
+    final title = Text(
+      label,
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.titleSmall,
+    );
+    if (period == _ReportPeriod.total) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: title,
+      );
+    }
+    return Row(
+      children: [
+        IconButton(
+          tooltip: period.previous,
+          onPressed: () => navigate(-1),
+          icon: const Icon(Icons.chevron_left),
         ),
-      ),
-      IconButton(
-        tooltip: weekly ? 'Próxima semana' : 'Próximo dia',
-        onPressed: () => navigate(1),
-        icon: const Icon(Icons.chevron_right),
-      ),
-    ],
-  );
+        Expanded(child: title),
+        IconButton(
+          tooltip: period.next,
+          onPressed: () => navigate(1),
+          icon: const Icon(Icons.chevron_right),
+        ),
+      ],
+    );
+  }
 
   Widget _filters() {
     final centers = widget.ledger.costCenters.registered.values;
@@ -318,7 +426,7 @@ class _PeriodReportState extends State<PeriodReport> {
     );
   }
 
-  Widget _summary(DateTime start, DateTime end, int incoming, int outgoing) {
+  Widget _summary(DateTimeRange? range, int incoming, int outgoing) {
     if (widget.cardSpending) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -337,6 +445,7 @@ class _PeriodReportState extends State<PeriodReport> {
 
     final ledger = widget.ledger;
     final account = widget.account;
+    final balanceDates = range ?? balanceHistory;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -357,9 +466,15 @@ class _PeriodReportState extends State<PeriodReport> {
                 ),
                 total(
                   'Saldo inicial',
-                  ledger.balanceOn(shift(start, -1), account: account),
+                  ledger.balanceOn(
+                    shift(balanceDates.start, -1),
+                    account: account,
+                  ),
                 ),
-                total('Saldo final', ledger.balanceOn(end, account: account)),
+                total(
+                  'Saldo final',
+                  ledger.balanceOn(balanceDates.end, account: account),
+                ),
               ],
             ),
           ),
@@ -383,16 +498,42 @@ class _PeriodReportState extends State<PeriodReport> {
     ),
   );
 
-  Widget _details(List<DateTime> days, Map<String, List<Entry>> records) {
-    final count = records.values.fold(
-      0,
-      (sum, entries) => sum + entries.length,
-    );
-    final title = weekly
-        ? (widget.cardSpending ? 'Consumo por dia' : 'Saídas por dia')
-        : count == 1
-        ? '1 lançamento'
-        : '$count lançamentos';
+  Widget _details(
+    DateTimeRange? range,
+    int count,
+    List<Entry> entries,
+    Map<String, _ReportTotals> buckets,
+  ) {
+    final group = switch (period) {
+      _ReportPeriod.day => null,
+      _ReportPeriod.week || _ReportPeriod.month => 'dia',
+      _ReportPeriod.year => 'mês',
+      _ReportPeriod.total => 'ano',
+    };
+    final metric = widget.cardSpending ? 'Consumo' : 'Saídas';
+    final title = group == null
+        ? (count == 1 ? '1 lançamento' : '$count lançamentos')
+        : '$metric por $group';
+    final dates = switch (period) {
+      _ReportPeriod.day => <DateTime>[],
+      _ReportPeriod.week => List.generate(
+        7,
+        (index) => shift(range!.start, index),
+      ),
+      _ReportPeriod.month => List.generate(
+        range!.end.day,
+        (index) => shift(range.start, index),
+      ),
+      _ReportPeriod.year => List.generate(
+        12,
+        (index) => DateTime(selectedDay.year, index + 1),
+      ),
+      _ReportPeriod.total =>
+        (buckets.keys.toList()..sort((a, b) => b.compareTo(a)))
+            .map((year) => DateTime(int.parse(year)))
+            .toList(),
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -404,49 +545,64 @@ class _PeriodReportState extends State<PeriodReport> {
             child: Text(
               filtered
                   ? 'Nenhum lançamento com estes filtros.'
-                  : weekly
-                  ? 'Nenhum lançamento nesta semana.'
-                  : 'Nenhum lançamento neste dia.',
+                  : switch (period) {
+                      _ReportPeriod.day => 'Nenhum lançamento neste dia.',
+                      _ReportPeriod.week => 'Nenhum lançamento nesta semana.',
+                      _ReportPeriod.month => 'Nenhum lançamento neste mês.',
+                      _ReportPeriod.year => 'Nenhum lançamento neste ano.',
+                      _ReportPeriod.total => 'Nenhum lançamento no histórico.',
+                    },
             ),
           ),
-        if (weekly)
-          for (final date in days) _dailySummary(date, records[dayKey(date)]!)
-        else
-          for (final entry in records.values.single)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(entryName(entry)),
-              subtitle: Text(
-                widget.ledger.accounts[entry.account]?.name ??
-                    entry.payment.label,
-              ),
-              trailing: Text(brl(value(entry))),
+        for (final date in dates)
+          _groupSummary(date, buckets[period.groupKey(dayKey(date))]),
+        for (final entry in entries)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(entryName(entry)),
+            subtitle: Text(
+              widget.ledger.accounts[entry.account]?.name ??
+                  entry.payment.label,
             ),
+            trailing: Text(brl(value(entry))),
+          ),
       ],
     );
   }
 
-  Widget _dailySummary(DateTime date, List<Entry> entries) {
-    final amount = entries.fold<int>(0, (sum, entry) {
-      final cents = value(entry);
-      return sum + (widget.cardSpending ? cents : (cents < 0 ? -cents : 0));
-    });
+  Widget _groupSummary(DateTime date, _ReportTotals? totals) {
+    final incoming = totals?.incoming ?? 0;
+    final outgoing = totals?.outgoing ?? 0;
+    final count = totals?.count ?? 0;
+    final label = switch (period) {
+      _ReportPeriod.year => DateFormat('MMMM', 'pt_BR').format(date),
+      _ReportPeriod.total => date.year.toString(),
+      _ => DateFormat('EEE, dd/MM', 'pt_BR').format(date),
+    };
+    final detailPeriod = switch (period) {
+      _ReportPeriod.year => _ReportPeriod.month,
+      _ReportPeriod.total => _ReportPeriod.year,
+      _ => _ReportPeriod.day,
+    };
+    final subtitle = [
+      count == 1 ? '1 lançamento' : '$count lançamentos',
+      if (!widget.cardSpending && incoming != 0) 'Entradas ${brl(incoming)}',
+    ].join(' · ');
+
     return ListTile(
       contentPadding: EdgeInsets.zero,
-      title: Text(DateFormat('EEE, dd/MM', 'pt_BR').format(date)),
-      subtitle: Text(
-        entries.length == 1 ? '1 lançamento' : '${entries.length} lançamentos',
-      ),
+      title: Text(label),
+      subtitle: Text(subtitle),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(brl(amount)),
+          Text(brl(widget.cardSpending ? incoming - outgoing : outgoing)),
           const Icon(Icons.chevron_right, size: 18),
         ],
       ),
       onTap: () => setState(() {
         selectedDay = date;
-        weekly = false;
+        period = detailPeriod;
       }),
     );
   }
