@@ -474,6 +474,74 @@ void main() {
     expect(entries.fold(0, (sum, entry) => sum + entry.cashDelta), -36000);
   });
 
+  testWidgets('extrato ARQ pede o câmbio da compra e mantém o valor em euros', (
+    tester,
+  ) async {
+    await initializeDateFormatting('pt_BR');
+    final account = FinanceAccount(
+      id: randomId(),
+      name: 'ARQ',
+      kind: AccountKind.checking,
+    );
+    final change = AccountChange(randomId(), account, 1);
+    final saved = <Entry>[];
+    const csv =
+        'EURc custom account statement\n'
+        'Starting balance;0.00\n'
+        'Statement balance;75.00\n\n'
+        'Completed at (UTC);Created at (UTC);Type;Description;EURc amount\n'
+        '21/12/2026 10:00:00;21/12/2026 10:00:00;EURc purchase;;100.00\n'
+        '22/12/2026;;Credit settlement;Daily credit card payments;-25.00';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LedgerScreen(
+          load: () async => Ledger(saved, accountChanges: {account.id: change}),
+          save: (entries, {bool importing = false}) async {
+            expect(importing, isTrue);
+            saved.addAll(entries);
+            return entries.length;
+          },
+          saveEntry: (_, _) async {},
+          saveCategory: (_) async {},
+          saveAccount: (_, _) async {},
+          saveCenter: (_, _) async {},
+          onLock: () {},
+          onTheme: () {},
+          pickStatement: () async => {
+            'extension': 'csv',
+            'bytes': Uint8List.fromList(utf8.encode(csv)),
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Histórico'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Importar extrato'));
+    await tester.tap(find.text('Importar extrato'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(account.name).last);
+    await tester.pumpAndSettle();
+
+    final rate = find.widgetWithText(TextFormField, 'Reais por euro');
+    for (var attempt = 0; rate.evaluate().isEmpty && attempt < 40; attempt++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(rate, findsOneWidget);
+    await tester.enterText(rate, '6,25');
+    await tester.tap(find.text('Continuar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Liquidação diária do cartão'), findsOneWidget);
+    expect(saved, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Importar'));
+    await tester.pumpAndSettle();
+    expect(saved.map((entry) => entry.currency), [Money.eur, Money.eur]);
+    expect(saved.map((entry) => entry.cashDelta), [62500, -15625]);
+  });
+
   testWidgets(
     'Modo compacto e aberto preservam o lançamento e gravam uma vez',
     (tester) async {

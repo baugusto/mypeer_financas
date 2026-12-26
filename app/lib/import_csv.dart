@@ -3,34 +3,66 @@ import 'dart:isolate';
 
 import 'package:csv/csv.dart';
 
+import 'import_arq_csv.dart';
 import 'ledger.dart';
 import 'statement_rows.dart';
 
-Future<List<Entry>> readCsv(List<int> bytes, String account) =>
-    Isolate.run(() => decodeCsv(bytes, account));
+const _csvConverter = CsvToListConverter(
+  eol: '\n',
+  shouldParseNumbers: false,
+  allowInvalid: false,
+);
 
-List<Entry> decodeCsv(List<int> bytes, String account) {
+Future<({List<Entry> entries, ArqStatement? arq})> readCsv(
+  List<int> bytes,
+  String account,
+) => Isolate.run(() => decodeStatementCsv(bytes, account));
+
+({List<Entry> entries, ArqStatement? arq}) decodeStatementCsv(
+  List<int> bytes,
+  String account,
+) {
+  final text = _csvText(bytes);
+  final firstBreak = text.indexOf('\n');
+  final title = firstBreak < 0 ? text : text.substring(0, firstBreak);
+  final profile = ArqCsvProfile.identify(title);
+  if (profile == null) {
+    return (entries: _decodeStandardCsv(text, account), arq: null);
+  }
+  final List<List<dynamic>> rows;
+  try {
+    rows = _csvConverter.convert(text, fieldDelimiter: ';');
+  } on FormatException {
+    throw const FormatException(
+      'Confira as aspas e separadores do CSV do ARQ.',
+    );
+  }
+  return (entries: const [], arq: decodeArqRows(rows, account, profile));
+}
+
+List<Entry> decodeCsv(List<int> bytes, String account) =>
+    _decodeStandardCsv(_csvText(bytes), account);
+
+String _csvText(List<int> bytes) {
   if (bytes.isEmpty || bytes.length > maxImportBytes || bytes.contains(0)) {
     throw const FormatException(
       'Arquivo CSV vazio, inválido ou maior que 2 MB.',
     );
   }
   final raw = utf8.decode(bytes, allowMalformed: false);
-  final text = (raw.startsWith('\uFEFF') ? raw.substring(1) : raw)
+  return (raw.startsWith('\uFEFF') ? raw.substring(1) : raw)
       .replaceAll('\r\n', '\n')
       .replaceAll('\r', '\n');
+}
+
+List<Entry> _decodeStandardCsv(String text, String account) {
   final firstBreak = text.indexOf('\n');
   final header = firstBreak < 0 ? text : text.substring(0, firstBreak);
-  const converter = CsvToListConverter(
-    eol: '\n',
-    shouldParseNumbers: false,
-    allowInvalid: false,
-  );
   final formats = <(String, Map<String, int>)>[];
   for (final delimiter in [';', ',']) {
     final List<List<dynamic>> cells;
     try {
-      cells = converter.convert(header, fieldDelimiter: delimiter);
+      cells = _csvConverter.convert(header, fieldDelimiter: delimiter);
     } on FormatException {
       continue;
     }
@@ -48,7 +80,7 @@ List<Entry> decodeCsv(List<int> bytes, String account) {
   final (delimiter, columns) = formats.single;
   final List<List<dynamic>> values;
   try {
-    values = converter.convert(text, fieldDelimiter: delimiter);
+    values = _csvConverter.convert(text, fieldDelimiter: delimiter);
   } on FormatException {
     throw const FormatException('Confira as aspas e separadores do CSV.');
   }
