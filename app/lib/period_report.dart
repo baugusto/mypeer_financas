@@ -248,6 +248,7 @@ class _PeriodReportState extends State<PeriodReport> {
                 const Divider(height: 1),
                 Flexible(
                   child: ListView(
+                    key: ValueKey((period, first)),
                     shrinkWrap: true,
                     padding: const EdgeInsets.all(16),
                     children: [

@@ -257,6 +257,7 @@ void main() {
           find.descendant(of: outCard, matching: find.text(brl(cents)));
       Future<void> tap(Finder finder) async {
         await tester.ensureVisible(finder);
+        await tester.pumpAndSettle();
         await tester.tap(finder);
         await tester.pumpAndSettle();
       }
