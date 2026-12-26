@@ -424,7 +424,6 @@ class Entry implements LedgerRecord {
         this.description.runes.length > maxDescription ||
         _controlCharacters.hasMatch(this.description) ||
         (isAdjustment(type) != (payment == Payment.balance)) ||
-        (isAdjustment(type) && currency != Money.brl) ||
         (settlementCard != null &&
             (type != Movement.settlement ||
                 !validAccountId(settlementCard!))) ||

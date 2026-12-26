@@ -858,16 +858,33 @@ class _LedgerScreenState extends State<LedgerScreen> {
           'Escolha um arquivo de até ${limit ~/ (1024 * 1024)} MB.',
         );
       }
-      final rows = await switch (suffix) {
-        'ofx' => readOfx(bytes, chosen.id),
-        'xlsx' => readXlsx(bytes, chosen.id),
-        'pdf' => readPdf(bytes, chosen.id),
-        _ => readCsv(bytes, chosen.id),
-      };
-      if (!mounted) return;
       final existing = {
         for (final entry in ledger.originalEntries) entry.id: entry,
       };
+      final csv = suffix == 'csv' ? await readCsv(bytes, chosen.id) : null;
+      if (!mounted) return;
+      final arq = csv?.arq;
+      final List<Entry> rows;
+      var duplicates = 0;
+      if (arq != null) {
+        final imported = arq.ids.where(existing.containsKey).toSet();
+        if (imported.length == arq.ids.length) {
+          notify('Este extrato já foi importado.');
+          return;
+        }
+        final rate = await pickArqPurchaseRate(arq.currency);
+        if (!mounted || rate == null) return;
+        rows = arq.entriesAt(rate, alreadyImported: imported);
+        duplicates = imported.length;
+      } else {
+        rows = await switch (suffix) {
+          'ofx' => readOfx(bytes, chosen.id),
+          'xlsx' => readXlsx(bytes, chosen.id),
+          'pdf' => readPdf(bytes, chosen.id),
+          _ => Future.value(csv!.entries),
+        };
+        if (!mounted) return;
+      }
       final newRows = <Entry>[];
       for (final entry in rows) {
         final previous = existing[entry.id];
@@ -878,6 +895,8 @@ class _LedgerScreenState extends State<LedgerScreen> {
           throw const FormatException(
             'O extrato mudou a data ou o valor de um lançamento já importado. Confira os arquivos.',
           );
+        } else {
+          duplicates++;
         }
       }
       if (newRows.isEmpty) {
@@ -902,10 +921,16 @@ class _LedgerScreenState extends State<LedgerScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('Entradas ${brl(credits)} · Saídas ${brl(debits)}'),
-                if (rows.length != newRows.length)
-                  Text(
-                    '${rows.length - newRows.length} registro(s) já importado(s).',
+                if (arq != null)
+                  const Text(
+                    'Compras e vendas de moeda e liquidações diárias movimentam o saldo.',
                   ),
+                if (arq != null && arq.balanceDifference > 0)
+                  Text(
+                    'A soma do CSV difere do saldo informado em ${_money(arq.balanceDifference, arq.currency)}.',
+                  ),
+                if (duplicates > 0)
+                  Text('$duplicates registro(s) já importado(s).'),
                 const SizedBox(height: 8),
                 Flexible(
                   child: ListView.builder(
@@ -922,7 +947,28 @@ class _LedgerScreenState extends State<LedgerScreen> {
                         subtitle: Text(
                           DateFormat('dd/MM/yyyy').format(exactDay(entry.date)),
                         ),
-                        trailing: Text(brl(entry.cashDelta)),
+                        trailing: arq == null
+                            ? Text(brl(entry.cashDelta))
+                            : Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    _money(
+                                      entry.isCredit
+                                          ? entry.amount
+                                          : -entry.amount,
+                                      entry.currency,
+                                    ),
+                                  ),
+                                  Text(
+                                    brl(entry.cashDelta),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ],
+                              ),
                       );
                     },
                   ),
@@ -967,6 +1013,65 @@ class _LedgerScreenState extends State<LedgerScreen> {
     } finally {
       if (mounted) setState(() => saving = false);
     }
+  }
+
+  Future<int?> pickArqPurchaseRate(Money currency) {
+    final remembered = ledger.entryDefaults.rates[currency];
+    var typed = remembered == null ? '' : formatRate(remembered);
+    String? error;
+    final unit = currency == Money.eur ? 'euro' : 'dólar';
+    return showDialog<int>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, change) {
+          void confirm() {
+            try {
+              final parsed = decimalUnits(typed, 6);
+              if (parsed < 1 || parsed > maxFx) {
+                throw const FormatException('Câmbio fora do limite.');
+              }
+              Navigator.pop(dialog, parsed);
+            } on FormatException {
+              change(() => error = 'Informe uma taxa válida, maior que zero.');
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('Câmbio na compra da moeda'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Informe quanto você pagou em reais por 1 $unit. Use o custo médio se comprou em taxas diferentes.',
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  autofocus: true,
+                  initialValue: typed,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  onChanged: (value) => typed = value,
+                  onFieldSubmitted: (_) => confirm(),
+                  decoration: InputDecoration(
+                    labelText: 'Reais por $unit',
+                    errorText: error,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(onPressed: confirm, child: const Text('Continuar')),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   void shift(int step) =>
@@ -1660,7 +1765,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
               label: const Text('Importar extrato'),
             ),
             Text(
-              'CSV, OFX, XLSX ou PDF com texto',
+              'CSV (inclui ARQ), OFX, XLSX ou PDF com texto',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
